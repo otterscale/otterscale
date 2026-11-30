@@ -45,7 +45,7 @@ Requests are authenticated by OIDC against the configured Keycloak realm. Four p
 - `grpc.health.v1.Health/Check` and `/Watch`
 - `grpc.reflection.v1.ServerReflection/ServerReflectionInfo`
 
-`IssueAgentValues` additionally requires membership of the admin group (`oidc:admin`): what it returns claims a cluster, and thereby cluster-admin on it.
+`IssueAgentValues` additionally requires a platform administrator, who carries the dashboard client's `admin` client role (`oidc:admin`): what it returns claims a cluster, and thereby cluster-admin on it.
 
 ## Generated clients
 
