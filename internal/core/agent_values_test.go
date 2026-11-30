@@ -402,6 +402,51 @@ func TestAgentValuesUseCase_RejectsBadGroupNames(t *testing.T) {
 	}
 }
 
+// Group names share the Workspace CRD's limit of 255 characters, so a name
+// the cluster-admin binding accepts is one a Workspace's group list accepts
+// too. Characters, not bytes, as the CRD's maxLength counts them.
+func TestAgentValuesUseCase_GroupNameLengthLimit(t *testing.T) {
+	tests := []struct {
+		name    string
+		group   string
+		wantErr bool
+	}{
+		{name: "255 characters", group: strings.Repeat("a", 255)},
+		{name: "255 two-byte characters", group: strings.Repeat("é", 255)},
+		{name: "256 characters", group: strings.Repeat("a", 256), wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newAgentValuesFixture(t, fullAgentValuesConfig())
+			req := validAgentValuesRequest()
+			req.ExtraGroups = []string{tt.group}
+
+			_, err := f.useCase.Issue(t.Context(), req)
+
+			if !tt.wantErr {
+				if err != nil {
+					t.Fatalf("Issue() error = %v, want nil", err)
+				}
+				return
+			}
+			var invalid *ErrInvalidInput
+			if !errors.As(err, &invalid) {
+				t.Fatalf("error = %v, want an *ErrInvalidInput", err)
+			}
+			if invalid.Field != fieldExtraGroups {
+				t.Errorf("field = %q, want %q", invalid.Field, fieldExtraGroups)
+			}
+			if !strings.Contains(invalid.Message, "255") {
+				t.Errorf("message = %q, want it to state the limit of 255", invalid.Message)
+			}
+			if f.harbor.calls != 0 || f.renderer.calls != 0 {
+				t.Error("a name over the limit must be rejected before the Harbor call and the render")
+			}
+		})
+	}
+}
+
 // The one cluster-info field with a genuine default rather than an example.
 func TestAgentValuesUseCase_DefaultsNodePortRange(t *testing.T) {
 	f := newAgentValuesFixture(t, fullAgentValuesConfig())

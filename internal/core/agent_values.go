@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // robotSecretContext namespaces the Harbor robot secret derivation, as
@@ -37,6 +38,11 @@ const (
 	modulesProject   = "modules"
 	operatorsProject = "operators"
 )
+
+// maxGroupNameLength is the Workspace CRD's limit on a group name, in
+// characters as its maxLength counts them. The same limit here keeps a client
+// role usable both as a cluster-admin group and in a Workspace's group list.
+const maxGroupNameLength = 255
 
 // reNodePortRange matches "<low>-<high>", as the agent chart's own check does.
 var reNodePortRange = regexp.MustCompile(`^\d+-\d+$`)
@@ -392,7 +398,8 @@ func (uc *AgentValuesUseCase) validate(req *AgentValuesRequest) error {
 	return validateClusterInfo(req.ClusterInfo)
 }
 
-// validateGroupName rejects what cannot be a client role anyone carries.
+// validateGroupName rejects what cannot be a client role anyone carries, and
+// what a Workspace's group list would not take (see maxGroupNameLength).
 // Surrounding whitespace is rejected rather than trimmed: the prefixed name
 // would match nobody, and trimming it here would hide a typo in what the
 // caller asked for.
@@ -404,6 +411,12 @@ func validateGroupName(name string) error {
 		return &ErrInvalidInput{
 			Field:   fieldExtraGroups,
 			Message: fmt.Sprintf("must not start or end with whitespace, got %q", name),
+		}
+	case utf8.RuneCountInString(name) > maxGroupNameLength:
+		return &ErrInvalidInput{
+			Field: fieldExtraGroups,
+			Message: fmt.Sprintf("must be at most %d characters, as a Workspace's group names are, got %d",
+				maxGroupNameLength, utf8.RuneCountInString(name)),
 		}
 	}
 	return nil

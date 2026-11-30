@@ -145,8 +145,9 @@ export declare type IssueAgentValuesRequest = Message<"otterscale.link.v1.IssueA
    * Each is a client role of the dashboard's Keycloak client, named as
    * Keycloak spells it (e.g., "ops-team"): the server adds the "oidc:" prefix
    * it gives token roles, so the binding names the group requests are
-   * impersonated as. A name that is empty, or starts or ends with whitespace,
-   * is rejected rather than trimmed.
+   * impersonated as. A name that is empty, starts or ends with whitespace, or
+   * is longer than 255 characters, a Workspace's limit on its group names, is
+   * rejected; whitespace is rejected rather than trimmed.
    *
    * @generated from field: repeated string extra_groups = 4;
    */

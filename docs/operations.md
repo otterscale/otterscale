@@ -6,7 +6,7 @@ Registration is the one endpoint agents reach before they have any credentials, 
 
 `LinkService.IssueAgentValues` renders everything a joining cluster needs in one call: the token, the URLs it registers against, the cluster-admin binding for the caller, and the Harbor robot its tenant operator authenticates as. It also returns a short URL serving the identical bytes, so the file can be piped straight into Helm.
 
-The cluster-admin binding always holds the caller. `extra_users` adds more people by OIDC subject; `extra_groups` adds client roles, so that everyone carrying one can manage the whole cluster, every Workspace in it included. Give `extra_groups` the client role's name as Keycloak spells it (`ops-team`): the server adds the `oidc:` prefix itself. It rejects a name that is empty or starts or ends with whitespace, rather than trimming it, before it touches Harbor. See [Granting access to groups](#granting-access-to-groups) for what a client role is and how to set one up.
+The cluster-admin binding always holds the caller. `extra_users` adds more people by OIDC subject; `extra_groups` adds client roles, so that everyone carrying one can manage the whole cluster, every Workspace in it included. Give `extra_groups` the client role's name as Keycloak spells it (`ops-team`): the server adds the `oidc:` prefix itself. It rejects a name that is empty, starts or ends with whitespace, or is longer than 255 characters, before it touches Harbor; whitespace is rejected rather than trimmed. See [Granting access to groups](#granting-access-to-groups) for what a client role is and how to set one up.
 
 That procedure is **restricted to platform administrators**, who carry the dashboard client's `admin` client role (`oidc:admin` once the OIDC middleware has prefixed it): what they return authorises claiming a cluster, and thereby cluster-admin on it.
 
@@ -83,7 +83,7 @@ These rules, and the absence of group names from the token, rely on how Keycloak
 
 ### Where the name goes
 
-- **A Workspace's group list** (`spec.groups`) and **`extra_groups` of `IssueAgentValues`**: the name as Keycloak spells it, `ops-team`. The tenant operator and the server add the prefix, and reject a name that is empty or starts or ends with whitespace.
+- **A Workspace's group list** (`spec.groups`) and **`extra_groups` of `IssueAgentValues`**: the name as Keycloak spells it, `ops-team`. The tenant operator and the server add the prefix, and reject a name that is empty, starts or ends with whitespace, or is longer than 255 characters.
 - **A binding you write yourself**, with `kubectl` or a manifest, and **the agent chart's `clusterAdmin.groups`**: the name Kubernetes sees, `oidc:ops-team`:
 
       kubectl create clusterrolebinding ops-view --clusterrole=view --group=oidc:ops-team
