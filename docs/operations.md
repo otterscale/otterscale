@@ -65,6 +65,11 @@ What this does and does not give you:
 
 Access can be granted to a Keycloak group instead of to each of its members, through a **client role** of the dashboard's Keycloak client (the client the server verifies tokens for, `--keycloak-client-id`; the OtterScale chart sets it to `otterscale-dashboard`). A token carries the client roles its user holds, directly or through a group, and the server presents each one to Kubernetes as a group named `oidc:` followed by the role's name. With Keycloak configured as below, the dashboard's token carries no Keycloak group names, so what is granted is the client role, not the group: renaming the group cannot change who holds it, and two subgroups of the same name under different parents stay apart.
 
+### Chart versions it needs
+
+- **Cluster-admin groups** (`extra_groups`, `clusterAdmin.groups`) need the agent chart, `otterscale-agent`, 1.2.5 or later on the joining cluster. Earlier versions ignore `clusterAdmin.groups` without an error, so the groups get no binding. The agent values pin the chart to a range (`1.2.x`), and Flux installs the newest release in that range the chart repository has; check that a mirrored repository has 1.2.5 or later.
+- **The Keycloak settings below**, the roles claim taking only the dashboard client's roles and Harbor reading `harbor_roles`, need the OtterScale chart 1.1.2 or later. With an earlier one, Workspaces and bindings still work for client roles, but a role of the same name under another client counts too, and Harbor matches a Workspace's group list against Keycloak group names instead of client roles.
+
 ### Setting up a client role
 
 Once per group, in the Keycloak admin console of the realm OtterScale signs in to:
@@ -74,12 +79,13 @@ Once per group, in the Keycloak admin console of the realm OtterScale signs in t
 
 Members of the group, and members of its subgroups, carry the role from their next token on. Nothing else needs to change as people join or leave the group. Renaming the group, or moving it under another parent, keeps the roles assigned to the group itself. A move does change what its members inherit: the roles of the old parent are gone from their next token, and the new parent's take their place.
 
-Two rules apply to the name:
+Three rules apply to the name:
 
 - Only client roles of `otterscale-dashboard` count. A role of the same name under another client is not the same grant.
 - `admin` already means platform administrator: the server lets anyone carrying it issue agent values and join clusters. Do not use it to grant anything else.
+- `harbor_admin` (the OtterScale chart's `harborOIDC.adminGroup`) already means Harbor system administrator: anyone carrying it administers Harbor, every project included. Assigning it to a group makes the group's members Harbor administrators, and naming it in a Workspace's group list or a binding hands that Workspace or binding to every Harbor administrator. Do not use it to grant anything else.
 
-These rules, and the absence of group names from the token, rely on how Keycloak writes roles into the dashboard's token: its client role mapper has to name `otterscale-dashboard` as its client. Left without a client, the mapper writes the user's roles from every client into the same claim, and an `admin` role of any client then counts as platform administrator. The OtterScale chart configures this on install and upgrade. If you manage Keycloak yourself, set it on the dashboard client's roles mapper (its client ID option), and add no group membership mapper to that client.
+These rules, and the absence of group names from the token, rely on how Keycloak writes roles into the dashboard's token: its client role mapper has to name `otterscale-dashboard` as its client. Left without a client, the mapper writes the user's roles from every client into the same claim, and an `admin` role of any client then counts as platform administrator. The OtterScale chart configures this on install and upgrade. If you manage Keycloak yourself, set it on the dashboard client's roles mapper (its client ID option), and add no group membership mapper to that client. With Harbor, also add the two mappers that write the dashboard client's roles to the `harbor_roles` claim Harbor reads its groups from, one on the dashboard client and one on the Harbor client, and the Harbor administrator role: [Turning it off](https://github.com/otterscale/helm-charts/blob/main/otterscale/README.md#turning-it-off) in the OtterScale chart's README lists each setting.
 
 ### Where the name goes
 
@@ -99,7 +105,8 @@ Renaming a client role, or deleting it, replaces or withdraws the grant: everyth
 
 - the group list of each Workspace that lists it;
 - the cluster-admin groups of each cluster joined with it in `extra_groups`, by re-issuing the agent values and re-applying them, or by editing `clusterAdmin.groups` in the cluster's agent values;
-- every binding written by hand for `oidc:<old name>`.
+- every binding written by hand for `oidc:<old name>`;
+- if it is the Harbor administrator role (`harbor_admin` by default), the OtterScale chart's `harborOIDC.adminGroup`, followed by an upgrade of the chart. Harbor recognises its administrators by that name, so until then nobody signing in through Keycloak is a Harbor administrator.
 
 Reorganising Keycloak groups needs none of this; only a change to the role itself does.
 
