@@ -405,6 +405,7 @@ type IssueAgentValuesRequest struct {
 	state                  protoimpl.MessageState `protogen:"opaque.v1"`
 	xxx_hidden_Cluster     *string                `protobuf:"bytes,1,opt,name=cluster"`
 	xxx_hidden_ExtraUsers  []string               `protobuf:"bytes,2,rep,name=extra_users,json=extraUsers"`
+	xxx_hidden_ExtraGroups []string               `protobuf:"bytes,4,rep,name=extra_groups,json=extraGroups"`
 	xxx_hidden_ClusterInfo *AgentClusterInfo      `protobuf:"bytes,3,opt,name=cluster_info,json=clusterInfo"`
 	XXX_raceDetectHookData protoimpl.RaceDetectHookData
 	XXX_presence           [1]uint32
@@ -454,6 +455,13 @@ func (x *IssueAgentValuesRequest) GetExtraUsers() []string {
 	return nil
 }
 
+func (x *IssueAgentValuesRequest) GetExtraGroups() []string {
+	if x != nil {
+		return x.xxx_hidden_ExtraGroups
+	}
+	return nil
+}
+
 func (x *IssueAgentValuesRequest) GetClusterInfo() *AgentClusterInfo {
 	if x != nil {
 		return x.xxx_hidden_ClusterInfo
@@ -463,11 +471,15 @@ func (x *IssueAgentValuesRequest) GetClusterInfo() *AgentClusterInfo {
 
 func (x *IssueAgentValuesRequest) SetCluster(v string) {
 	x.xxx_hidden_Cluster = &v
-	protoimpl.X.SetPresent(&(x.XXX_presence[0]), 0, 3)
+	protoimpl.X.SetPresent(&(x.XXX_presence[0]), 0, 4)
 }
 
 func (x *IssueAgentValuesRequest) SetExtraUsers(v []string) {
 	x.xxx_hidden_ExtraUsers = v
+}
+
+func (x *IssueAgentValuesRequest) SetExtraGroups(v []string) {
+	x.xxx_hidden_ExtraGroups = v
 }
 
 func (x *IssueAgentValuesRequest) SetClusterInfo(v *AgentClusterInfo) {
@@ -506,6 +518,14 @@ type IssueAgentValuesRequest_builder struct {
 	// caller, who is always included. These are Keycloak subjects, the same
 	// value this server impersonates Kubernetes requests as.
 	ExtraUsers []string
+	// Groups bound to cluster-admin on the joining cluster, so that everyone
+	// carrying one manages the whole cluster, every Workspace in it included.
+	// Each is a client role of the dashboard's Keycloak client, named as
+	// Keycloak spells it (e.g., "ops-team"): the server adds the "oidc:" prefix
+	// it gives token roles, so the binding names the group requests are
+	// impersonated as. A name that is empty, or starts or ends with whitespace,
+	// is rejected rather than trimmed.
+	ExtraGroups []string
 	// Required. Absent is an error rather than a default, because the chart's
 	// own defaults for these are example values that would otherwise be
 	// published as if they were real.
@@ -517,10 +537,11 @@ func (b0 IssueAgentValuesRequest_builder) Build() *IssueAgentValuesRequest {
 	b, x := &b0, m0
 	_, _ = b, x
 	if b.Cluster != nil {
-		protoimpl.X.SetPresentNonAtomic(&(x.XXX_presence[0]), 0, 3)
+		protoimpl.X.SetPresentNonAtomic(&(x.XXX_presence[0]), 0, 4)
 		x.xxx_hidden_Cluster = b.Cluster
 	}
 	x.xxx_hidden_ExtraUsers = b.ExtraUsers
+	x.xxx_hidden_ExtraGroups = b.ExtraGroups
 	x.xxx_hidden_ClusterInfo = b.ClusterInfo
 	return m0
 }
@@ -1201,11 +1222,12 @@ const file_link_v1_link_proto_rawDesc = "" +
 	"\x10AgentClusterInfo\x12)\n" +
 	"\x10external_address\x18\x01 \x01(\tR\x0fexternalAddress\x12&\n" +
 	"\x0fnode_port_range\x18\x02 \x01(\tR\rnodePortRange\x12#\n" +
-	"\rinference_url\x18\x03 \x01(\tR\finferenceUrl\"\x9d\x01\n" +
+	"\rinference_url\x18\x03 \x01(\tR\finferenceUrl\"\xc0\x01\n" +
 	"\x17IssueAgentValuesRequest\x12\x18\n" +
 	"\acluster\x18\x01 \x01(\tR\acluster\x12\x1f\n" +
 	"\vextra_users\x18\x02 \x03(\tR\n" +
-	"extraUsers\x12G\n" +
+	"extraUsers\x12!\n" +
+	"\fextra_groups\x18\x04 \x03(\tR\vextraGroups\x12G\n" +
 	"\fcluster_info\x18\x03 \x01(\v2$.otterscale.link.v1.AgentClusterInfoR\vclusterInfo\"\xa0\x01\n" +
 	"\x18IssueAgentValuesResponse\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\tR\aversion\x12\x16\n" +

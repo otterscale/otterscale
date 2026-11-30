@@ -2,6 +2,7 @@ package values
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -237,8 +238,8 @@ func TestRenderer_RenderOverridesEveryPlaceholder(t *testing.T) {
 }
 
 // Why this renders through an encoder rather than a template:
-// ValidateClusterName covers the cluster name, but the cluster-admin
-// identities are free-form strings that land in a list.
+// ValidateClusterName covers the cluster name, but the cluster-admin users and
+// groups are free-form strings that land in a list.
 func TestRenderer_RenderQuotesHostileValues(t *testing.T) {
 	hostile := []string{
 		`quote"inside`,
@@ -253,6 +254,7 @@ func TestRenderer_RenderQuotesHostileValues(t *testing.T) {
 
 	v := fullValues()
 	v.ClusterAdminUsers = hostile
+	v.ClusterAdminGroups = hostile
 	v.Harbor.Robot.Secret = "secret: with #both\nand a newline"
 
 	got, err := NewRenderer(testCharts()).Render(v)
@@ -264,7 +266,8 @@ func TestRenderer_RenderQuotesHostileValues(t *testing.T) {
 		Agent struct {
 			Values struct {
 				ClusterAdmin struct {
-					Users []string `yaml:"users"`
+					Users  []string `yaml:"users"`
+					Groups []string `yaml:"groups"`
 				} `yaml:"clusterAdmin"`
 				TenantOperator struct {
 					Harbor struct {
@@ -280,14 +283,11 @@ func TestRenderer_RenderQuotesHostileValues(t *testing.T) {
 		t.Fatalf("the rendered output is not valid YAML: %v\n%s", err, got)
 	}
 
-	users := parsed.Agent.Values.ClusterAdmin.Users
-	if len(users) != len(hostile) {
-		t.Fatalf("users = %q, want %q", users, hostile)
+	if users := parsed.Agent.Values.ClusterAdmin.Users; !slices.Equal(users, hostile) {
+		t.Errorf("users = %q, want %q", users, hostile)
 	}
-	for i := range users {
-		if users[i] != hostile[i] {
-			t.Errorf("users[%d] = %q, want %q", i, users[i], hostile[i])
-		}
+	if groups := parsed.Agent.Values.ClusterAdmin.Groups; !slices.Equal(groups, hostile) {
+		t.Errorf("groups = %q, want %q", groups, hostile)
 	}
 	if got := parsed.Agent.Values.TenantOperator.Harbor.Robot.Secret; got != v.Harbor.Robot.Secret {
 		t.Errorf("robot secret = %q, want %q", got, v.Harbor.Robot.Secret)

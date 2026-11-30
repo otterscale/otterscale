@@ -140,6 +140,19 @@ export declare type IssueAgentValuesRequest = Message<"otterscale.link.v1.IssueA
   extraUsers: string[];
 
   /**
+   * Groups bound to cluster-admin on the joining cluster, so that everyone
+   * carrying one manages the whole cluster, every Workspace in it included.
+   * Each is a client role of the dashboard's Keycloak client, named as
+   * Keycloak spells it (e.g., "ops-team"): the server adds the "oidc:" prefix
+   * it gives token roles, so the binding names the group requests are
+   * impersonated as. A name that is empty, or starts or ends with whitespace,
+   * is rejected rather than trimmed.
+   *
+   * @generated from field: repeated string extra_groups = 4;
+   */
+  extraGroups: string[];
+
+  /**
    * Required. Absent is an error rather than a default, because the chart's
    * own defaults for these are example values that would otherwise be
    * published as if they were real.

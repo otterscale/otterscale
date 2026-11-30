@@ -1667,6 +1667,19 @@ components:
             Identities bound to cluster-admin on the joining cluster alongside the
              caller, who is always included. These are Keycloak subjects, the same
              value this server impersonates Kubernetes requests as.
+        extraGroups:
+          type: array
+          items:
+            type: string
+          title: extra_groups
+          description: |-
+            Groups bound to cluster-admin on the joining cluster, so that everyone
+             carrying one manages the whole cluster, every Workspace in it included.
+             Each is a client role of the dashboard's Keycloak client, named as
+             Keycloak spells it (e.g., "ops-team"): the server adds the "oidc:" prefix
+             it gives token roles, so the binding names the group requests are
+             impersonated as. A name that is empty, or starts or ends with whitespace,
+             is rejected rather than trimmed.
         clusterInfo:
           title: cluster_info
           description: |-

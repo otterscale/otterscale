@@ -84,6 +84,7 @@ func (s *LinkService) IssueAgentValues(ctx context.Context, req *pb.IssueAgentVa
 		Cluster:     req.GetCluster(),
 		Subject:     userInfo.Subject,
 		ExtraUsers:  req.GetExtraUsers(),
+		ExtraGroups: req.GetExtraGroups(),
 		ClusterInfo: toCoreClusterInfo(req),
 	})
 	if err != nil {

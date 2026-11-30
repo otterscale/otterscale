@@ -47,6 +47,7 @@ const (
 	fieldNodePortRange   = "node_port_range"
 	fieldInferenceURL    = "inference_url"
 	fieldClusterInfo     = "cluster_info"
+	fieldExtraGroups     = "extra_groups"
 )
 
 // AgentClusterInfo is how users reach workloads on a joining cluster. The
@@ -64,9 +65,12 @@ type AgentClusterInfo struct {
 // chart's defaults for those fields are example addresses, so a default here
 // would publish them.
 type AgentValuesRequest struct {
-	Cluster     string
-	Subject     string
-	ExtraUsers  []string
+	Cluster    string
+	Subject    string
+	ExtraUsers []string
+	// ExtraGroups are client role names as Keycloak spells them, without the
+	// prefix the OIDC middleware gives them.
+	ExtraGroups []string
 	ClusterInfo *AgentClusterInfo
 }
 
@@ -111,8 +115,11 @@ type AgentValues struct {
 	ServerURL         string
 	TunnelServerURL   string
 	ClusterAdminUsers []string
-	ClusterInfo       AgentClusterInfo
-	Harbor            HarborSettings
+	// ClusterAdminGroups are the groups as Kubernetes sees them, prefix
+	// included, so they match what requests are impersonated as.
+	ClusterAdminGroups []string
+	ClusterInfo        AgentClusterInfo
+	Harbor             HarborSettings
 	// TrustedCASecret and TrustedCAKey are empty together, and then the render
 	// carries no CA plumbing.
 	TrustedCASecret string
@@ -268,15 +275,16 @@ func (uc *AgentValuesUseCase) render(
 	}
 
 	return uc.renderer.Render(&AgentValues{
-		Cluster:           req.Cluster,
-		JoinToken:         uc.join.Token(req.Cluster),
-		ServerURL:         uc.cfg.ExternalURL,
-		TunnelServerURL:   uc.cfg.TunnelServerURL,
-		ClusterAdminUsers: clusterAdminUsers(req.Subject, req.ExtraUsers),
-		ClusterInfo:       *req.ClusterInfo,
-		Harbor:            harbor,
-		TrustedCASecret:   uc.cfg.TrustedCASecret,
-		TrustedCAKey:      uc.cfg.TrustedCAKey,
+		Cluster:            req.Cluster,
+		JoinToken:          uc.join.Token(req.Cluster),
+		ServerURL:          uc.cfg.ExternalURL,
+		TunnelServerURL:    uc.cfg.TunnelServerURL,
+		ClusterAdminUsers:  clusterAdminUsers(req.Subject, req.ExtraUsers),
+		ClusterAdminGroups: clusterAdminGroups(req.ExtraGroups),
+		ClusterInfo:        *req.ClusterInfo,
+		Harbor:             harbor,
+		TrustedCASecret:    uc.cfg.TrustedCASecret,
+		TrustedCAKey:       uc.cfg.TrustedCAKey,
 	})
 }
 
@@ -350,9 +358,10 @@ func (uc *AgentValuesUseCase) resolve(req *AgentValuesRequest) (*AgentValuesRequ
 	}
 
 	resolved := &AgentValuesRequest{
-		Cluster:    req.Cluster,
-		Subject:    req.Subject,
-		ExtraUsers: slices.Clone(req.ExtraUsers),
+		Cluster:     req.Cluster,
+		Subject:     req.Subject,
+		ExtraUsers:  slices.Clone(req.ExtraUsers),
+		ExtraGroups: slices.Clone(req.ExtraGroups),
 		ClusterInfo: &AgentClusterInfo{
 			ExternalAddress: req.ClusterInfo.ExternalAddress,
 			NodePortRange:   cmp.Or(req.ClusterInfo.NodePortRange, defaultNodePortRange),
@@ -372,10 +381,32 @@ func (uc *AgentValuesUseCase) validate(req *AgentValuesRequest) error {
 	if req.Subject == "" {
 		return &ErrInvalidInput{Field: "subject", Message: msgMustNotBeEmpty}
 	}
+	for _, group := range req.ExtraGroups {
+		if err := validateGroupName(group); err != nil {
+			return err
+		}
+	}
 	if req.ClusterInfo == nil {
 		return &ErrInvalidInput{Field: fieldClusterInfo, Message: msgMustNotBeEmpty}
 	}
 	return validateClusterInfo(req.ClusterInfo)
+}
+
+// validateGroupName rejects what cannot be a client role anyone carries.
+// Surrounding whitespace is rejected rather than trimmed: the prefixed name
+// would match nobody, and trimming it here would hide a typo in what the
+// caller asked for.
+func validateGroupName(name string) error {
+	switch {
+	case strings.TrimSpace(name) == "":
+		return &ErrInvalidInput{Field: fieldExtraGroups, Message: msgMustNotBeEmpty}
+	case strings.TrimSpace(name) != name:
+		return &ErrInvalidInput{
+			Field:   fieldExtraGroups,
+			Message: fmt.Sprintf("must not start or end with whitespace, got %q", name),
+		}
+	}
+	return nil
 }
 
 // validateClusterInfo mirrors the agent chart's validate.yaml, so a bad value
@@ -441,14 +472,28 @@ func validateNodePortRange(portRange string) error {
 // clusterAdminUsers puts the caller first, dropping duplicates so a caller
 // naming themselves does not appear twice.
 func clusterAdminUsers(subject string, extraUsers []string) []string {
-	users := make([]string, 0, len(extraUsers)+1)
-	users = append(users, subject)
-	for _, user := range extraUsers {
-		if user != "" && !slices.Contains(users, user) {
-			users = append(users, user)
+	return appendSubjects([]string{subject}, extraUsers...)
+}
+
+// clusterAdminGroups prefixes each client role the way the OIDC middleware
+// does. Blank names never get here: validate rejects them.
+func clusterAdminGroups(extraGroups []string) []string {
+	groups := make([]string, 0, len(extraGroups))
+	for _, name := range extraGroups {
+		groups = append(groups, OIDCGroupPrefix+name)
+	}
+	return appendSubjects(nil, groups...)
+}
+
+// appendSubjects adds each name not already in subjects, in order, skipping
+// empty ones, so the binding lists every subject once.
+func appendSubjects(subjects []string, names ...string) []string {
+	for _, name := range names {
+		if name != "" && !slices.Contains(subjects, name) {
+			subjects = append(subjects, name)
 		}
 	}
-	return users
+	return subjects
 }
 
 // ociRepoURL turns the Harbor URL into the OCI URL of one of its projects.

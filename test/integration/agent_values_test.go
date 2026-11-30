@@ -6,11 +6,13 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	"connectrpc.com/authn"
 	"connectrpc.com/connect"
+	"go.yaml.in/yaml/v3"
 
 	linkv1 "github.com/otterscale/otterscale/api/link/v1"
 	"github.com/otterscale/otterscale/internal/core"
@@ -153,6 +155,71 @@ func TestAgentValuesRPCAndSignedURLServeIdenticalBytes(t *testing.T) {
 	}
 	if harbor.calls != 1 {
 		t.Errorf("harbor calls after two fetches = %d, want 1", harbor.calls)
+	}
+}
+
+// A group travels from the request to the values the agent chart reads: the
+// client role goes in as Keycloak spells it, and the file names the group that
+// requests to the cluster are impersonated as. The transport is left out; the
+// test above covers it.
+func TestAgentValuesBindClusterAdminGroups(t *testing.T) {
+	join, err := core.NewJoinAuthority(integrationSecret)
+	if err != nil {
+		t.Fatalf("NewJoinAuthority: %v", err)
+	}
+	charts := values.ProvideChartVersions()
+	useCase := core.NewAgentValuesUseCase(
+		&core.AgentValuesConfig{
+			ExternalURL:     "https://otterscale.example.com/api/",
+			TunnelServerURL: "https://192.0.2.1:30300",
+			HarborURL:       "https://harbor.example.com:8443",
+		},
+		charts, join, cache.NewAgentValuesStore(), values.NewRenderer(charts), &stubHarbor{},
+	)
+	linkService := handler.NewLinkService(core.NewLinkUseCase(newTestTunnel(t), "test", join), useCase)
+	ctx := core.WithUserInfo(t.Context(), core.UserInfo{
+		Subject: "2ae606b7-ff7c-4c47-be76-8371963ee3c5",
+		Groups:  []string{"system:authenticated", "oidc:admin"},
+	})
+
+	info := &linkv1.AgentClusterInfo{}
+	info.SetExternalAddress("192.0.2.1")
+	req := &linkv1.IssueAgentValuesRequest{}
+	req.SetCluster("prod")
+	req.SetExtraUsers([]string{"alice"})
+	req.SetExtraGroups([]string{"ops-team"})
+	req.SetClusterInfo(info)
+
+	resp, err := linkService.IssueAgentValues(ctx, req)
+	if err != nil {
+		t.Fatalf("IssueAgentValues: %v", err)
+	}
+
+	var parsed struct {
+		Agent struct {
+			Values struct {
+				ClusterAdmin struct {
+					Users  []string `yaml:"users"`
+					Groups []string `yaml:"groups"`
+				} `yaml:"clusterAdmin"`
+			} `yaml:"values"`
+		} `yaml:"agent"`
+	}
+	if err := yaml.Unmarshal([]byte(resp.GetValues()), &parsed); err != nil {
+		t.Fatalf("the values are not valid YAML: %v\n%s", err, resp.GetValues())
+	}
+	admin := parsed.Agent.Values.ClusterAdmin
+	if want := []string{"oidc:ops-team"}; !slices.Equal(admin.Groups, want) {
+		t.Errorf("clusterAdmin.groups = %q, want %q", admin.Groups, want)
+	}
+	if want := []string{"2ae606b7-ff7c-4c47-be76-8371963ee3c5", "alice"}; !slices.Equal(admin.Users, want) {
+		t.Errorf("clusterAdmin.users = %q, want %q", admin.Users, want)
+	}
+
+	// An empty name is the caller's mistake, and reported as one.
+	req.SetExtraGroups([]string{""})
+	if _, err := linkService.IssueAgentValues(ctx, req); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Errorf("an empty group: error = %v, want code %v", err, connect.CodeInvalidArgument)
 	}
 }
 
