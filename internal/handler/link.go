@@ -72,8 +72,9 @@ func (s *LinkService) Register(ctx context.Context, req *pb.RegisterRequest) (*p
 // IssueAgentValues renders the Helm override values that install the agent on
 // a joining cluster, plus a URL serving the same bytes.
 //
-// Restricted to the admin group: the result embeds a join token, which claims
-// the cluster it names, and it binds the caller to cluster-admin on it.
+// Restricted to callers holding the dashboard client's "admin" client role: the
+// result embeds a join token, which claims the cluster it names, and it binds
+// the caller to cluster-admin on it.
 func (s *LinkService) IssueAgentValues(ctx context.Context, req *pb.IssueAgentValuesRequest) (*pb.IssueAgentValuesResponse, error) {
 	userInfo, err := requireAdmin(ctx)
 	if err != nil {
@@ -106,7 +107,7 @@ func requireAdmin(ctx context.Context) (core.UserInfo, error) {
 		return core.UserInfo{}, connect.NewError(connect.CodeUnauthenticated, errors.New("user info not found in context"))
 	}
 	if !core.IsAdmin(userInfo.Groups) {
-		return core.UserInfo{}, connect.NewError(connect.CodePermissionDenied, errors.New("caller is not a member of the admin group"))
+		return core.UserInfo{}, connect.NewError(connect.CodePermissionDenied, errors.New("caller does not hold the dashboard client's admin client role"))
 	}
 	return userInfo, nil
 }

@@ -18,9 +18,10 @@ type UserInfo struct {
 // drift apart and the binding would match nobody.
 const OIDCGroupPrefix = "oidc:"
 
-// adminGroup is the group membership required to perform privileged
-// operations such as issuing a join token (which authorizes claiming a
-// cluster, and thereby cluster-admin on it).
+// adminGroup is what the dashboard client's "admin" client role becomes once
+// the OIDC middleware prefixes it. Holding that role is required to perform
+// privileged operations such as issuing a join token (which authorizes
+// claiming a cluster, and thereby cluster-admin on it).
 const adminGroup = OIDCGroupPrefix + "admin"
 
 // IsAdmin reports whether the given group list contains the admin group.

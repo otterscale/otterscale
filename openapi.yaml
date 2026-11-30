@@ -48,8 +48,9 @@ paths:
         IssueAgentValues renders the Helm override values that install the agent
          on a joining cluster, together with a URL serving the same bytes as raw
          YAML so the file can be piped straight into `helm install -f -`.
-         Restricted to the admin group: the result embeds a join token, which
-         claims the cluster it names, and binds the caller to cluster-admin on it.
+         Restricted to callers holding the dashboard client's "admin" client role:
+         the result embeds a join token, which claims the cluster it names, and
+         binds the caller to cluster-admin on it.
       operationId: LinkService_IssueAgentValues
       parameters:
         - name: Connect-Protocol-Version
