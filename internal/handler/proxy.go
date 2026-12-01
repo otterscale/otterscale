@@ -21,6 +21,19 @@ const impersonationHeaderPrefix = "Impersonate-"
 // puts the approved Prometheus path under it.
 const agentProxyPrefix = "/__otterscale/proxy"
 
+// maxForwardedRequestURIBytes caps the request URI the hub forwards to the
+// agent — path, "?" and encoded query — where the hub itself puts what it
+// checked in the URL. It stays well under the agent's 8 KiB header limit,
+// which would otherwise refuse the request with 431, leaving room for the
+// headers.
+const maxForwardedRequestURIBytes = 6144
+
+// forwardedRequestURILen is the length of the request URI forward sends the
+// agent for promPath and rawQuery.
+func forwardedRequestURILen(promPath, rawQuery string) int {
+	return len(agentProxyPrefix+promPath) + len("?") + len(rawQuery)
+}
+
 // ProxyHandler relays Prometheus queries from the dashboard through the chisel
 // tunnel to the agent, which queries the cluster's Prometheus with its own
 // credentials. Who may see what is therefore decided here, per cluster, by
