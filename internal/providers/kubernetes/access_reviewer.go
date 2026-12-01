@@ -40,14 +40,7 @@ func (r *accessReviewer) Allowed(ctx context.Context, cluster string, attrs core
 
 	review := &authorizationv1.SelfSubjectAccessReview{
 		Spec: authorizationv1.SelfSubjectAccessReviewSpec{
-			ResourceAttributes: &authorizationv1.ResourceAttributes{
-				Namespace:   attrs.Namespace,
-				Verb:        attrs.Verb,
-				Group:       attrs.Group,
-				Resource:    attrs.Resource,
-				Subresource: attrs.Subresource,
-				Name:        attrs.Name,
-			},
+			ResourceAttributes: resourceAttributes(attrs),
 		},
 	}
 
@@ -56,4 +49,15 @@ func (r *accessReviewer) Allowed(ctx context.Context, cluster string, attrs core
 		return false, wrapK8sError(err)
 	}
 	return result.Status.Allowed, nil
+}
+
+func resourceAttributes(attrs core.AccessAttributes) *authorizationv1.ResourceAttributes { //nolint:gocritic // hugeParam: attrs is a small value type, copied once per review
+	return &authorizationv1.ResourceAttributes{
+		Namespace:   attrs.Namespace,
+		Verb:        attrs.Verb,
+		Group:       attrs.Group,
+		Resource:    attrs.Resource,
+		Subresource: attrs.Subresource,
+		Name:        attrs.Name,
+	}
 }

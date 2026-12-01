@@ -16,27 +16,41 @@ const reviewTimeout = 10 * time.Second
 // and collapses concurrent identical questions into one review. Failures are
 // not remembered: no answer is not a "no" to keep.
 //
-// Expiry needs no background sweeper: a lookup ignores lapsed entries and an
-// insert at the ceiling clears them first (the AgentValuesStore pattern).
+// Answers sit on shelves, each with its own ceiling, so answers of one kind
+// cannot crowd out another's: shelfOf says which shelf an answer goes on, and
+// limits[i] is shelf i's ceiling. At the ceiling, an insert first clears what
+// has lapsed and, if the shelf is still full, answers without remembering
+// rather than evict live entries. Expiry needs no background sweeper: a lookup
+// ignores lapsed entries (the AgentValuesStore pattern).
 type reviewMemo[V any] struct {
-	now        func() time.Time
-	maxEntries int
+	now     func() time.Time
+	limits  []int
+	shelfOf func(V) int
 
 	mu      sync.Mutex
 	entries map[string]reviewMemoEntry[V]
+	counts  []int // entries per shelf
 	flights singleflight.Group
 }
 
 type reviewMemoEntry[V any] struct {
 	value     V
+	shelf     int
 	expiresAt time.Time
 }
 
+// newReviewMemo keeps every answer on one shelf of maxEntries.
 func newReviewMemo[V any](now func() time.Time, maxEntries int) *reviewMemo[V] {
+	return newShelvedReviewMemo(now, []int{maxEntries}, func(V) int { return 0 })
+}
+
+func newShelvedReviewMemo[V any](now func() time.Time, limits []int, shelfOf func(V) int) *reviewMemo[V] {
 	return &reviewMemo[V]{
-		now:        now,
-		maxEntries: maxEntries,
-		entries:    make(map[string]reviewMemoEntry[V]),
+		now:     now,
+		limits:  limits,
+		shelfOf: shelfOf,
+		entries: make(map[string]reviewMemoEntry[V]),
+		counts:  make([]int, len(limits)),
 	}
 }
 
@@ -82,19 +96,25 @@ func (m *reviewMemo[V]) store(key string, v V, expiresAt time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if len(m.entries) >= m.maxEntries {
+	shelf := m.shelfOf(v)
+	if old, ok := m.entries[key]; ok {
+		m.counts[old.shelf]--
+		delete(m.entries, key)
+	}
+	if m.counts[shelf] >= m.limits[shelf] {
 		now := m.now()
 		for k, e := range m.entries {
 			if !now.Before(e.expiresAt) {
+				m.counts[e.shelf]--
 				delete(m.entries, k)
 			}
 		}
 	}
-	// Still full: answer without remembering rather than evict live entries.
-	if len(m.entries) >= m.maxEntries {
+	if m.counts[shelf] >= m.limits[shelf] {
 		return
 	}
-	m.entries[key] = reviewMemoEntry[V]{value: v, expiresAt: expiresAt}
+	m.entries[key] = reviewMemoEntry[V]{value: v, shelf: shelf, expiresAt: expiresAt}
+	m.counts[shelf]++
 }
 
 // len is for tests.

@@ -73,7 +73,7 @@ func (c *AccessReviewCache) Allowed(ctx context.Context, cluster string, attrs c
 		return c.reviewer.Allowed(ctx, cluster, attrs)
 	}
 
-	return c.memo.answer(ctx, accessReviewKey(cluster, user, attrs), func(reviewCtx context.Context) (bool, time.Time, error) {
+	return c.memo.answer(ctx, accessReviewKey(cluster, user.Subject, user.Groups, attrs), func(reviewCtx context.Context) (bool, time.Time, error) {
 		allowed, err := c.reviewer.Allowed(reviewCtx, cluster, attrs)
 		if err != nil {
 			slog.Warn("access review failed", "cluster", cluster, "resource", attrs.Resource, "namespace", attrs.Namespace, "error", err)
@@ -91,8 +91,8 @@ func (c *AccessReviewCache) len() int {
 // accessReviewKey quotes every part, so no subject, group or namespace can be
 // crafted to collide with another key. Groups are sorted: the same set in
 // another order is the same identity.
-func accessReviewKey(cluster string, user core.UserInfo, attrs core.AccessAttributes) string { //nolint:gocritic // hugeParam: attrs is a small value type, copied once per call
-	groups := slices.Clone(user.Groups)
+func accessReviewKey(cluster, subject string, groups []string, attrs core.AccessAttributes) string { //nolint:gocritic // hugeParam: attrs is a small value type, copied once per call
+	groups = slices.Clone(groups)
 	slices.Sort(groups)
-	return fmt.Sprintf("%q %q %q %q", cluster, user.Subject, groups, attrs)
+	return fmt.Sprintf("%q %q %q %q", cluster, subject, groups, attrs)
 }

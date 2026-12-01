@@ -26,6 +26,10 @@ import (
 // it a sibling path could be swept in with it.
 const agentValuesPath = "/link/values/"
 
+// tenancyPattern is the namespace scope's route, which alone also takes a
+// Kubernetes ServiceAccount token (ServiceAccountRoutes).
+const tenancyPattern = "/proxy/{cluster}/prometheus-tenancy/{path...}"
+
 // Handler mounts the gRPC service handlers, interceptors, and operational
 // endpoints (health, reflection, metrics) onto an HTTP mux.
 type Handler struct {
@@ -65,6 +69,14 @@ func (h *Handler) LongRunningPaths() []string {
 	}
 }
 
+// ServiceAccountRoutes names the routes that authenticate a Kubernetes
+// ServiceAccount token themselves, which the OIDC middleware leaves to them.
+// Applications a Workspace installs have no Keycloak identity, only the token
+// Kubernetes gives their Pods.
+func (h *Handler) ServiceAccountRoutes() []string {
+	return []string{tenancyPattern}
+}
+
 func (h *Handler) Mount(mux *http.ServeMux) error {
 	otelInterceptor, err := otelconnect.NewInterceptor()
 	if err != nil {
@@ -96,6 +108,12 @@ func (h *Handler) Mount(mux *http.ServeMux) error {
 	// public.
 	mux.HandleFunc("GET "+agentValuesPath+"{id}", h.handleAgentValues)
 
+	h.mountProxy(mux)
+	return nil
+}
+
+// mountProxy registers the metrics proxy's three scopes.
+func (h *Handler) mountProxy(mux *http.ServeMux) {
 	// Cluster scope: requests arrive as /proxy/{cluster}/prometheus/api/v1/query?... and are
 	// forwarded through the tunnel to the agent's /__otterscale/proxy/. The
 	// path is absent from the public paths list, so OIDC protects it.
@@ -103,15 +121,14 @@ func (h *Handler) Mount(mux *http.ServeMux) error {
 
 	// Namespace scope: /proxy/{cluster}/prometheus-tenancy/api/v1/query?namespace=<ns>&...
 	// ProxyHandler forces namespace="<ns>" into the PromQL. OIDC protects it
-	// like the cluster-scope route.
-	mux.HandleFunc("/proxy/{cluster}/prometheus-tenancy/{path...}", h.proxy.ServeTenancy)
+	// like the cluster-scope route, except for a ServiceAccount token, which
+	// ServeTenancy has the cluster check (ServiceAccountRoutes).
+	mux.HandleFunc(tenancyPattern, h.proxy.ServeTenancy)
 
 	// Shared scope: /proxy/{cluster}/prometheus-shared/{name}?<parameters>
 	// The hub's own named queries (internal/handler/proxy_shared_catalog.go);
 	// callers send no PromQL. OIDC protects it like the other two.
 	mux.HandleFunc("/proxy/{cluster}/prometheus-shared/{name...}", h.proxy.ServeShared)
-
-	return nil
 }
 
 // handleAgentValues serves the values file a URL stands for, so it can be

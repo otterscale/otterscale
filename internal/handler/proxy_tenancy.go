@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -8,7 +9,9 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
+	"connectrpc.com/authn"
 	"github.com/prometheus-community/prom-label-proxy/injectproxy"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql/parser"
@@ -59,8 +62,18 @@ var (
 // What is forwarded is always the hub's own re-encoding of what it checked,
 // never the request's raw query string or body, so Prometheus cannot read a
 // parameter the hub did not see.
+//
+// A caller with a ServiceAccount token instead of a signed-in user is
+// authenticated here, by that cluster (serviceAccountCaller), before anything
+// else; and gets <ns> only if it may get pods there: cluster metrics access
+// does not widen what a ServiceAccount sees through the hub.
 func (h *ProxyHandler) ServeTenancy(w http.ResponseWriter, r *http.Request) {
 	cluster := r.PathValue("cluster")
+
+	sa, ok := h.serviceAccountCaller(w, r, cluster)
+	if !ok {
+		return
+	}
 
 	promPath, allowed := core.AllowedPrometheusPath("/" + r.PathValue("path"))
 	kind := tenancyEndpoint(promPath)
@@ -98,11 +111,18 @@ func (h *ProxyHandler) ServeTenancy(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// The namespace first: most callers pass there, and are never asked, nor
-	// remembered as refused, about the cluster — so a cluster grant takes
-	// effect on their next cluster-scope request instead of after the cache's
-	// "no" lapses.
-	if !h.authorize(w, r, cluster, core.NamespaceMetricsAccess(namespace), core.ClusterMetricsAccess) {
+	if sa != nil {
+		reviewSA := func(ctx context.Context, cluster string, attrs core.AccessAttributes) (bool, error) {
+			return h.serviceAccounts.Allowed(ctx, cluster, *sa, attrs)
+		}
+		if !decideAccess(r.Context(), w, cluster, reviewSA, core.NamespaceMetricsAccess(namespace)) {
+			return
+		}
+	} else if !h.authorize(w, r, cluster, core.NamespaceMetricsAccess(namespace), core.ClusterMetricsAccess) {
+		// The namespace first: most callers pass there, and are never asked,
+		// nor remembered as refused, about the cluster — so a cluster grant
+		// takes effect on their next cluster-scope request instead of after
+		// the cache's "no" lapses.
 		return
 	}
 
@@ -119,6 +139,39 @@ func (h *ProxyHandler) ServeTenancy(w http.ResponseWriter, r *http.Request) {
 	// Content-Encoding described a body that is not being forwarded.
 	r.Header.Del("Content-Encoding")
 	h.forward(w, r, target, promPath, query.Encode(), contentType)
+}
+
+// serviceAccountCaller authenticates a request that reached this route
+// without a signed-in user: the OIDC middleware lets one through here, and
+// only here, when its bearer token claims a ServiceAccount. The cluster in
+// the URL says by TokenReview whose token it is — no other cluster can, since
+// another's namesake ServiceAccount may hold other grants. This comes before
+// the hub reads the body or the PromQL, so a caller without a valid token
+// gets 401 for nothing.
+//
+// It returns nil for a signed-in user. ok is false when it has written the
+// refusal.
+func (h *ProxyHandler) serviceAccountCaller(w http.ResponseWriter, r *http.Request, cluster string) (sa *core.ServiceAccount, ok bool) {
+	if hasSignedInUser(r.Context()) {
+		return nil, true
+	}
+	raw, _ := authn.BearerToken(r)
+	token, isServiceAccount := core.ParseServiceAccountToken(raw, time.Now())
+	if !isServiceAccount {
+		writeUnauthenticated(w)
+		return nil, false
+	}
+
+	reviewed, accepted, err := h.serviceAccounts.ReviewToken(r.Context(), cluster, token)
+	if err != nil {
+		writeReviewError(w, err, "cannot check this ServiceAccount token on this cluster; retry shortly")
+		return nil, false
+	}
+	if !accepted {
+		writePrometheusError(w, http.StatusUnauthorized, "unauthorized", "this cluster does not accept the token as a ServiceAccount's")
+		return nil, false
+	}
+	return &reviewed, true
 }
 
 func tenancyEndpoint(promPath string) tenancyKind {

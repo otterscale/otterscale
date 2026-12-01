@@ -17,7 +17,7 @@ import (
 
 func serveShared(t *testing.T, access core.AccessReviewer, backend string, req *http.Request) *httptest.ResponseRecorder {
 	t.Helper()
-	h := NewProxyHandler(&mockTunnelForProxy{address: backend}, access)
+	h := NewProxyHandler(&mockTunnelForProxy{address: backend}, access, nil)
 	rec := httptest.NewRecorder()
 	newProxyMux(h).ServeHTTP(rec, req)
 	return rec
@@ -379,7 +379,7 @@ func TestShared_PrometheusErrorsPassThrough(t *testing.T) {
 }
 
 func TestShared_ClusterNotFound(t *testing.T) {
-	h := NewProxyHandler(&mockTunnelForProxy{addressErr: &core.ErrClusterNotFound{Cluster: "missing"}}, tenantOf("ws-a"))
+	h := NewProxyHandler(&mockTunnelForProxy{addressErr: &core.ErrClusterNotFound{Cluster: "missing"}}, tenantOf("ws-a"), nil)
 	req := httptest.NewRequestWithContext(signedIn(t), http.MethodGet,
 		"/proxy/missing/prometheus-shared/kubevirt-handlers?namespace=ws-a", http.NoBody)
 	rec := httptest.NewRecorder()

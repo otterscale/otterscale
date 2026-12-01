@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 
@@ -38,17 +39,18 @@ const (
 // Server is an HTTP/H2C server with optional CORS and authentication
 // middleware. It implements transport.Listener.
 type Server struct {
-	inner              *http.Server
-	address            string
-	listener           net.Listener
-	mount              MountFunc
-	authMiddleware     *authn.Middleware
-	publicPaths        map[string]struct{}
-	publicPathPrefixes []string
-	longRunningPaths   map[string]struct{}
-	noRequestTimeouts  bool
-	allowedOrigins     []string
-	log                *slog.Logger
+	inner                *http.Server
+	address              string
+	listener             net.Listener
+	mount                MountFunc
+	authMiddleware       *authn.Middleware
+	publicPaths          map[string]struct{}
+	publicPathPrefixes   []string
+	serviceAccountRoutes map[string]struct{}
+	longRunningPaths     map[string]struct{}
+	noRequestTimeouts    bool
+	allowedOrigins       []string
+	log                  *slog.Logger
 }
 
 // WithAddress sets the listen address (e.g. ":8299").
@@ -105,6 +107,30 @@ func WithPublicPathPrefixes(prefixes []string) ServerOption {
 				p = "/" + p
 			}
 			s.publicPathPrefixes = append(s.publicPathPrefixes, p)
+		}
+	}
+}
+
+// WithServiceAccountRoutes names mux patterns, exactly as registered, whose
+// handlers authenticate Kubernetes ServiceAccount tokens themselves. A request
+// the mux routes to one of them, with a bearer token that claims a
+// ServiceAccount (core.ParseServiceAccountToken), skips OIDC — which would
+// refuse it anyway, since no Keycloak subject may start with "system:" — and
+// reaches the handler with no identity at all: the handler has the token
+// checked and keeps whoever it belongs to to itself. Every other request is
+// authenticated as before.
+//
+// The route is the mux's own match, not the path as a string: the two part
+// ways where an escaped "/" sits in a wildcard segment. A path the mux would
+// redirect (an empty segment, a missing trailing slash) is not the route
+// either, even though the mux names the pattern it redirects to.
+func WithServiceAccountRoutes(patterns ...string) ServerOption {
+	return func(s *Server) {
+		if s.serviceAccountRoutes == nil {
+			s.serviceAccountRoutes = make(map[string]struct{}, len(patterns))
+		}
+		for _, p := range patterns {
+			s.serviceAccountRoutes[p] = struct{}{}
 		}
 	}
 }
@@ -255,7 +281,7 @@ func (s *Server) buildHandler() (http.Handler, error) {
 	handler := s.wrapDeadlines(mux)
 
 	if s.authMiddleware != nil {
-		handler = s.wrapAuth(handler)
+		handler = s.wrapAuth(mux, handler)
 	}
 
 	handler = s.wrapCORS(handler)
@@ -294,19 +320,42 @@ func clearDeadlines(w http.ResponseWriter, log *slog.Logger) {
 }
 
 // wrapAuth applies the authn middleware, skipping public paths — exact matches
-// first, then prefixes.
-func (s *Server) wrapAuth(next http.Handler) http.Handler {
+// first, then prefixes — and ServiceAccount tokens on the routes that take
+// them (WithServiceAccountRoutes).
+func (s *Server) wrapAuth(mux *http.ServeMux, next http.Handler) http.Handler {
 	protected := s.authMiddleware.Wrap(bridgeUserInfo(next))
-	if len(s.publicPaths) == 0 && len(s.publicPathPrefixes) == 0 {
+	if len(s.publicPaths) == 0 && len(s.publicPathPrefixes) == 0 && len(s.serviceAccountRoutes) == 0 {
 		return protected
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.isPublicPath(r.URL.Path) {
+		if s.isPublicPath(r.URL.Path) || s.isServiceAccountRequest(mux, r) {
 			next.ServeHTTP(w, r)
 			return
 		}
 		protected.ServeHTTP(w, r)
 	})
+}
+
+// redirectHandlerType is what ServeMux.Handler returns for a path it
+// redirects, together with the pattern of the route it redirects to.
+var redirectHandlerType = reflect.TypeOf(http.RedirectHandler("/", http.StatusTemporaryRedirect))
+
+// isServiceAccountRequest reports a request with a ServiceAccount token that
+// the mux routes to a pattern WithServiceAccountRoutes named.
+func (s *Server) isServiceAccountRequest(mux *http.ServeMux, r *http.Request) bool {
+	if len(s.serviceAccountRoutes) == 0 {
+		return false
+	}
+	h, pattern := mux.Handler(r)
+	if _, ok := s.serviceAccountRoutes[pattern]; !ok || reflect.TypeOf(h) == redirectHandlerType {
+		return false
+	}
+	token, ok := authn.BearerToken(r)
+	if !ok {
+		return false
+	}
+	_, ok = core.ParseServiceAccountToken(token, time.Now())
+	return ok
 }
 
 // bridgeUserInfo copies the authn-stored UserInfo into the domain-level

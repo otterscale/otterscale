@@ -111,7 +111,7 @@ func (u *upstream) all() []upstreamRequest {
 
 func serveTenancy(t *testing.T, access core.AccessReviewer, backend string, req *http.Request) *httptest.ResponseRecorder {
 	t.Helper()
-	h := NewProxyHandler(&mockTunnelForProxy{address: backend}, access)
+	h := NewProxyHandler(&mockTunnelForProxy{address: backend}, access, nil)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/proxy/{cluster}/prometheus-tenancy/{path...}", h.ServeTenancy)
 	rec := httptest.NewRecorder()
@@ -554,7 +554,7 @@ func TestTenancy_RequestShape(t *testing.T) {
 }
 
 func TestTenancy_ClusterNotFound(t *testing.T) {
-	h := NewProxyHandler(&mockTunnelForProxy{addressErr: &core.ErrClusterNotFound{Cluster: "missing"}}, tenantOf("ws-a"))
+	h := NewProxyHandler(&mockTunnelForProxy{addressErr: &core.ErrClusterNotFound{Cluster: "missing"}}, tenantOf("ws-a"), nil)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/proxy/{cluster}/prometheus-tenancy/{path...}", h.ServeTenancy)
 	req := httptest.NewRequestWithContext(signedIn(t), http.MethodGet,
