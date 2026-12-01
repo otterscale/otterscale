@@ -93,6 +93,8 @@ func TestProxyHandler_ForbiddenPath(t *testing.T) {
 		{"write", "/api/v1/write"},
 		{"root", "/"},
 		{"random", "/random"},
+		// Namespace scope's alone (ServeTenancy).
+		{"federate", "/federate"},
 
 		// Traversal out of an allowed prefix. It has to be
 		// percent-encoded to reach this handler at all: ServeMux

@@ -28,6 +28,10 @@ const (
 	queryParam     = "query"
 	matchParam     = "match[]"
 
+	// federatePath is open at namespace scope alone: cluster scope's
+	// allowlist (core.AllowedPrometheusPath) leaves it out.
+	federatePath = "/federate"
+
 	formContentType = "application/x-www-form-urlencoded"
 	// maxFormBytes is net/http's own ceiling for a parsed form body, which
 	// Prometheus' form parsing has too. It applies to both the caller's body
@@ -42,6 +46,7 @@ const (
 	tenancyForbidden tenancyKind = iota
 	tenancyQuery                 // PromQL in `query`
 	tenancyMatch                 // series selectors in `match[]`
+	tenancyFederate              // series selectors in `match[]`, forwarded in the URL
 )
 
 var (
@@ -58,6 +63,8 @@ var (
 // OpenShift's prom-label-proxy sidecar runs, with its --error-on-replace: a
 // selector that cannot match <ns> is refused, one that can is narrowed to it.
 // The rewrite is the enforcer's, unchanged; the hub adds no rules of its own.
+// /federate, which cluster scope does not open, is here so that a Workspace's
+// own Prometheus can federate its namespace.
 //
 // What is forwarded is always the hub's own re-encoding of what it checked,
 // never the request's raw query string or body, so Prometheus cannot read a
@@ -77,7 +84,7 @@ func (h *ProxyHandler) ServeTenancy(w http.ResponseWriter, r *http.Request) {
 
 	promPath, allowed := core.AllowedPrometheusPath("/" + r.PathValue("path"))
 	kind := tenancyEndpoint(promPath)
-	if !allowed || kind == tenancyForbidden {
+	if kind == tenancyForbidden || (!allowed && kind != tenancyFederate) {
 		writePrometheusError(w, http.StatusForbidden, "forbidden", "endpoint not available at namespace scope")
 		return
 	}
@@ -91,9 +98,16 @@ func (h *ProxyHandler) ServeTenancy(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		err = enforceNamespace(kind, namespace, query, form)
 	}
+	method := r.Method
 	var body string
-	if err == nil && r.Method == http.MethodPost {
-		body, err = forwardedForm(form)
+	if err == nil {
+		switch {
+		case kind == tenancyFederate:
+			method = http.MethodGet
+			err = federateInURL(query, form)
+		case method == http.MethodPost:
+			body, err = forwardedForm(form)
+		}
 	}
 	if err != nil {
 		status := http.StatusBadRequest
@@ -126,8 +140,9 @@ func (h *ProxyHandler) ServeTenancy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r.Method = method
 	contentType := ""
-	if r.Method == http.MethodPost {
+	if method == http.MethodPost {
 		r.Body = io.NopCloser(strings.NewReader(body))
 		r.ContentLength = int64(len(body))
 		contentType = formContentType
@@ -180,6 +195,8 @@ func tenancyEndpoint(promPath string) tenancyKind {
 		return tenancyQuery
 	case "/api/v1/series", "/api/v1/labels":
 		return tenancyMatch
+	case federatePath:
+		return tenancyFederate
 	}
 	if name, ok := strings.CutPrefix(promPath, "/api/v1/label/"); ok {
 		if name, ok = strings.CutSuffix(name, "/values"); ok && name != "" && !strings.Contains(name, "/") {
@@ -244,6 +261,21 @@ func readForm(w http.ResponseWriter, r *http.Request) (url.Values, error) {
 	return form, nil
 }
 
+// federateInURL moves the form into query, which forward sends as a GET:
+// Prometheus serves /federate on GET alone (web/web.go), reading the URL and
+// the body as one form, so a POST would be refused there. The URL has to fit
+// the agent's header limit.
+func federateInURL(query, form url.Values) error {
+	for name, values := range form {
+		query[name] = append(query[name], values...)
+	}
+	if n := forwardedRequestURILen(federatePath, query.Encode()); n > maxForwardedRequestURIBytes {
+		return fmt.Errorf("%w: the forwarded request URI is %d bytes, over the %d-byte limit; send fewer match[] per request",
+			errBadTenancyRequest, n, maxForwardedRequestURIBytes)
+	}
+	return nil
+}
+
 // forwardedForm is the body the agent receives: the hub's own encoding of the
 // rewritten form, which can be longer than what the caller sent. Prometheus
 // parses at most maxFormBytes of form and otherwise reads the URL alone, so a
@@ -263,7 +295,7 @@ func enforceNamespace(kind tenancyKind, namespace string, query, form url.Values
 	switch kind {
 	case tenancyQuery:
 		return enforceQuery(enforcer, query, form)
-	case tenancyMatch:
+	case tenancyMatch, tenancyFederate:
 		return enforceMatchers(enforcer, matcher, query, form)
 	default:
 		// ServeTenancy refuses tenancyForbidden before it gets here.

@@ -307,7 +307,7 @@ func TestTenancy_RejectsConflictingNamespace(t *testing.T) {
 	selectors := []string{`up{namespace="other"}`, `{namespace!="ws-a"}`, `{__name__="up",namespace=~"x.*"}`, `up{`}
 	for _, s := range selectors {
 		t.Run("match[] "+s, func(t *testing.T) {
-			for _, endpoint := range []string{"/api/v1/series", "/api/v1/labels", "/api/v1/label/pod/values"} {
+			for _, endpoint := range []string{"/api/v1/series", "/api/v1/labels", "/api/v1/label/pod/values", "/federate"} {
 				up, srv := newUpstream(t)
 				params := url.Values{"match[]": {s}, "namespace": {"ws-a"}}
 				if rec := serveTenancy(t, tenantOf("ws-a"), srv.URL, tenancyGet(t, endpoint, params)); rec.Code != http.StatusBadRequest {
@@ -380,7 +380,7 @@ func TestTenancy_MatchSelectors(t *testing.T) {
 		}
 	})
 
-	for _, endpoint := range []string{"/api/v1/labels", "/api/v1/label/namespace/values", "/api/v1/series"} {
+	for _, endpoint := range []string{"/api/v1/labels", "/api/v1/label/namespace/values", "/api/v1/series", "/federate"} {
 		t.Run("none given "+endpoint, func(t *testing.T) {
 			up, srv := newUpstream(t)
 			params := url.Values{"namespace": {"ws-a"}}
@@ -425,7 +425,7 @@ func TestTenancy_ForbiddenEndpoints(t *testing.T) {
 		"/api/v1/label/a/b/values",
 		"/api/v1/label/pod/values/x",
 		"/api/v1/query/%2e%2e/targets",
-		"/federate",
+		"/federate/",
 	}
 	for _, p := range paths {
 		t.Run(p, func(t *testing.T) {
@@ -655,6 +655,45 @@ func TestTenancy_LabelsBodyNeverDropsMatchers(t *testing.T) {
 			t.Fatalf("Prometheus would read match[] = %v, want the enforced one", matches)
 		}
 		assertSelectorPinned(t, matches[0], "ws-a")
+	})
+}
+
+// TestTenancy_FederateURILimit: /federate goes to the agent as a GET, a
+// POST's match[] in its URL too, so the URL is held to
+// maxForwardedRequestURIBytes rather than meeting the agent's 431.
+func TestTenancy_FederateURILimit(t *testing.T) {
+	// One match[] padded so that its rewrite fills the forwarded URI to size.
+	bodyFor := func(size int) string {
+		rewritten := func(pad string) string {
+			return url.Values{"match[]": {`{job="` + pad + `",namespace="ws-a"}`}}.Encode()
+		}
+		pad := strings.Repeat("a", size-forwardedRequestURILen(federatePath, rewritten("")))
+		return url.Values{"match[]": {`{job="` + pad + `"}`}}.Encode()
+	}
+
+	t.Run("at the limit", func(t *testing.T) {
+		up, srv := newUpstream(t)
+		rec := serveTenancy(t, tenantOf("ws-a"), srv.URL, tenancyPostBody(t, federatePath, bodyFor(maxForwardedRequestURIBytes)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200 (%s)", rec.Code, rec.Body)
+		}
+		got := up.all()
+		if len(got) != 1 || got[0].method != http.MethodGet || got[0].bodyLen != 0 {
+			t.Fatalf("upstream got %+v, want one GET without a body", got)
+		}
+		if n := forwardedRequestURILen(federatePath, got[0].query.Encode()); n != maxForwardedRequestURIBytes {
+			t.Errorf("forwarded URI = %d bytes, want %d", n, maxForwardedRequestURIBytes)
+		}
+		assertSelectorPinned(t, got[0].query.Get("match[]"), "ws-a")
+	})
+
+	t.Run("one byte over", func(t *testing.T) {
+		up, srv := newUpstream(t)
+		rec := serveTenancy(t, tenantOf("ws-a"), srv.URL, tenancyPostBody(t, federatePath, bodyFor(maxForwardedRequestURIBytes+1)))
+		assertPrometheusError(t, rec, http.StatusBadRequest, "bad_data")
+		if n := len(up.all()); n != 0 {
+			t.Errorf("upstream called %d times", n)
+		}
 	})
 }
 

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -94,6 +95,7 @@ type saSpokeRequest struct {
 	kind   string // "tokenreviews", "subjectaccessreviews", "selfsubjectaccessreviews" or "prometheus"
 	header http.Header
 	sar    authorizationv1.SubjectAccessReviewSpec // for subjectaccessreviews
+	method string                                  // for prometheus
 	path   string                                  // for prometheus
 	query  url.Values                              // for prometheus: the URL's and the body's parameters
 }
@@ -108,6 +110,11 @@ type saSpokeRequest struct {
 // pkg/registry/authorization/subjectaccessreview/rest.go). A caller without
 // create on them gets 403 Forbidden. The agent answers 502 when it cannot
 // reach kube-apiserver (internal/cmd/agent/handler.go, errorResponder).
+//
+// Prometheus serves /federate on GET alone, in its text exposition format
+// when asked for no other (web/web.go registers it with router.Get, whose
+// httprouter answers any other method 405; web/federate.go), and its API on
+// GET and POST in JSON.
 type saSpoke struct {
 	t *testing.T
 
@@ -215,7 +222,16 @@ func (s *saSpoke) serve(w http.ResponseWriter, r *http.Request) {
 		for k, v := range form {
 			params[k] = append(params[k], v...)
 		}
-		s.record(&saSpokeRequest{kind: "prometheus", header: r.Header.Clone(), path: r.URL.Path, query: params})
+		s.record(&saSpokeRequest{kind: "prometheus", header: r.Header.Clone(), method: r.Method, path: r.URL.Path, query: params})
+		if r.URL.Path == "/__otterscale/proxy/federate" {
+			if r.Method != http.MethodGet {
+				http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+				return
+			}
+			w.Header().Set("Content-Type", saFederateContentType)
+			_, _ = w.Write([]byte(saFederateBody))
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
 	}
@@ -382,6 +398,12 @@ func saPost(t *testing.T, hub http.Handler, target, token, body string) *httptes
 }
 
 const saQueryWSA = "/proxy/prod/prometheus-tenancy/api/v1/query?namespace=ws-a&query=up"
+
+// What the fake Prometheus answers /federate with.
+const (
+	saFederateContentType = "text/plain; version=0.0.4; charset=utf-8"
+	saFederateBody        = "# TYPE up untyped\nup{instance=\"reader-0\",job=\"reader\",namespace=\"ws-a\"} 1 1700000000000\n"
+)
 
 func TestTenancyServiceAccount_ReadsItsNamespace(t *testing.T) {
 	hub, _, spoke, token := newSATenant(t)
@@ -854,5 +876,98 @@ func waitForSAReviews(t *testing.T, spoke *saSpoke, n int) {
 			t.Fatalf("%d TokenReviews arrived, want %d", spoke.count("tokenreviews"), n)
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+// TestTenancyServiceAccount_Federates: a tenant's own Prometheus federates
+// its namespace's series and nothing else, with a ServiceAccount token or as a
+// signed-in user. Prometheus serves /federate on GET alone, so a POST reaches
+// it as a GET.
+func TestTenancyServiceAccount_Federates(t *testing.T) {
+	const federateWSA = "/proxy/prod/prometheus-tenancy/federate?namespace=ws-a"
+
+	t.Run("each match[] narrowed", func(t *testing.T) {
+		hub, _, spoke, token := newSATenant(t)
+		target := federateWSA + "&" + url.Values{"match[]": {`up`, `{job="reader"}`}}.Encode()
+		rec := saGet(t, hub, target, token)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body %s", rec.Code, rec.Body)
+		}
+		if rec.Body.String() != saFederateBody || rec.Header().Get("Content-Type") != saFederateContentType {
+			t.Errorf("answer = %q %q, want Prometheus' own", rec.Header().Get("Content-Type"), rec.Body)
+		}
+		assertSAFederated(t, spoke, `{__name__="up",namespace="ws-a"}`, `{job="reader",namespace="ws-a"}`)
+	})
+
+	t.Run("POST", func(t *testing.T) {
+		hub, _, spoke, token := newSATenant(t)
+		body := url.Values{"match[]": {`up`}}.Encode()
+		if rec := saPost(t, hub, federateWSA, token, body); rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body %s", rec.Code, rec.Body)
+		}
+		assertSAFederated(t, spoke, `{__name__="up",namespace="ws-a"}`)
+	})
+
+	t.Run("no match[]", func(t *testing.T) {
+		hub, _, spoke, token := newSATenant(t)
+		if rec := saGet(t, hub, federateWSA, token); rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body %s", rec.Code, rec.Body)
+		}
+		assertSAFederated(t, spoke, `{namespace="ws-a"}`)
+	})
+
+	t.Run("match[] naming another namespace", func(t *testing.T) {
+		hub, _, spoke, token := newSATenant(t)
+		target := federateWSA + "&" + url.Values{"match[]": {`up`, `{namespace="ws-b"}`}}.Encode()
+		if rec := saGet(t, hub, target, token); rec.Code != http.StatusBadRequest {
+			t.Errorf("status = %d, want 400; body %s", rec.Code, rec.Body)
+		}
+		if n := spoke.count("prometheus"); n != 0 {
+			t.Errorf("Prometheus got %d requests", n)
+		}
+	})
+
+	t.Run("signed-in user", func(t *testing.T) {
+		spoke := newSASpoke(t)
+		spoke.grant("alice", core.NamespaceMetricsAccess("ws-a"))
+		hub, _ := newSAHub(t, map[string]*saSpoke{"prod": spoke})
+		if rec := saGet(t, hub, federateWSA, "keycloak-alice"); rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body %s", rec.Code, rec.Body)
+		}
+		assertSAFederated(t, spoke, `{namespace="ws-a"}`)
+	})
+
+	t.Run("cluster scope", func(t *testing.T) {
+		spoke := newSASpoke(t)
+		spoke.grant("alice", core.ClusterMetricsAccess)
+		hub, _ := newSAHub(t, map[string]*saSpoke{"prod": spoke})
+		if rec := saGet(t, hub, "/proxy/prod/prometheus/federate?match[]=up", "keycloak-alice"); rec.Code != http.StatusForbidden {
+			t.Errorf("status = %d, want 403; body %s", rec.Code, rec.Body)
+		}
+		if n := spoke.count("prometheus"); n != 0 {
+			t.Errorf("Prometheus got %d requests", n)
+		}
+	})
+}
+
+// assertSAFederated: Prometheus got one /federate, a GET, with exactly want
+// as its match[].
+func assertSAFederated(t *testing.T, spoke *saSpoke, want ...string) {
+	t.Helper()
+	got := spoke.all("prometheus")
+	if len(got) != 1 {
+		t.Fatalf("Prometheus got %d requests, want 1", len(got))
+	}
+	if got[0].method != http.MethodGet || got[0].path != "/__otterscale/proxy/federate" {
+		t.Errorf("Prometheus got %s %s, want GET /__otterscale/proxy/federate", got[0].method, got[0].path)
+	}
+	if m := got[0].query["match[]"]; !slices.Equal(m, want) {
+		t.Errorf("match[] reached Prometheus as %q, want %q", m, want)
+	}
+	if got[0].query.Has("namespace") {
+		t.Error("namespace parameter forwarded")
+	}
+	if a := got[0].header.Get("Authorization"); a != "" {
+		t.Errorf("Authorization %q forwarded", a)
 	}
 }
