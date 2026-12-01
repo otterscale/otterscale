@@ -120,7 +120,10 @@ func (h *Handler) mountProxy(mux *http.ServeMux) {
 	mux.Handle("/proxy/{cluster}/prometheus/{path...}", h.proxy)
 
 	// Namespace scope: /proxy/{cluster}/prometheus-tenancy/api/v1/query?namespace=<ns>&...
-	// ProxyHandler forces namespace="<ns>" into the PromQL. OIDC protects it
+	// ProxyHandler forces namespace="<ns>" into the PromQL. It also serves
+	// /proxy/{cluster}/prometheus-tenancy/federate?namespace=<ns>, which the
+	// cluster scope does not: every match[] is narrowed to <ns>, and
+	// {namespace="<ns>"} stands in when there is none. OIDC protects it
 	// like the cluster-scope route, except for a ServiceAccount token, which
 	// ServeTenancy has the cluster check (ServiceAccountRoutes).
 	mux.HandleFunc(tenancyPattern, h.proxy.ServeTenancy)

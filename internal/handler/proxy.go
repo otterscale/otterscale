@@ -47,7 +47,10 @@ func forwardedRequestURILen(promPath, rawQuery string) int {
 //   - Namespace scope, /proxy/{cluster}/prometheus-tenancy/...?namespace=<ns>
 //     (ServeTenancy, proxy_tenancy.go): any PromQL, for callers who may get
 //     pods in <ns> or have cluster metrics access, rewritten to
-//     namespace="<ns>" by prom-label-proxy's enforcer. It alone also takes a
+//     namespace="<ns>" by prom-label-proxy's enforcer. It alone opens
+//     /federate, every match[] narrowed to <ns> the same way and
+//     {namespace="<ns>"} when there is none, so that a Workspace's own
+//     Prometheus can federate its namespace. It alone also takes a
 //     Kubernetes ServiceAccount token, which that cluster vouches for
 //     (core.ServiceAccountReviewer): applications a Workspace installs have
 //     no Keycloak identity, only the token Kubernetes gives their Pods.
