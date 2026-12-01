@@ -330,14 +330,14 @@ func (t saTunnel) ResolveAddress(_ context.Context, cluster string) (string, err
 
 // newSAHub builds the hub's HTTP handler as Server.Run does, over the
 // clusters given.
-func newSAHub(t *testing.T, spokes map[string]*saSpoke, opts ...cache.ServiceAccountReviewOption) (http.Handler, *saClock) {
+func newSAHub(t *testing.T, spokes map[string]*saSpoke, opts ...cache.ReviewCacheOption) (http.Handler, *saClock) {
 	t.Helper()
 	clock := &saClock{now: time.Now()}
 	tunnel := saTunnel{spokes: spokes}
 	k := kubernetes.New(tunnel)
-	access := cache.NewAccessReviewCache(kubernetes.NewAccessReviewer(k), cache.AccessReviewTTL, cache.WithAccessReviewClock(clock.Now))
+	access := cache.NewAccessReviewCache(kubernetes.NewAccessReviewer(k), cache.AccessReviewTTL, cache.WithReviewClock(clock.Now))
 	serviceAccounts := cache.NewServiceAccountReviewCache(kubernetes.NewServiceAccountReviewer(k), cache.AccessReviewTTL,
-		append([]cache.ServiceAccountReviewOption{cache.WithServiceAccountReviewClock(clock.Now)}, opts...)...)
+		append([]cache.ReviewCacheOption{cache.WithReviewClock(clock.Now)}, opts...)...)
 	h := &Handler{proxy: handler.NewProxyHandler(tunnel, access, serviceAccounts)}
 
 	var lc net.ListenConfig
@@ -364,7 +364,7 @@ func newSAHub(t *testing.T, spokes map[string]*saSpoke, opts ...cache.ServiceAcc
 
 // newSATenant is the usual setup: cluster "prod", whose kube-apiserver
 // accepts the tenant's token and lets the tenant get pods in ws-a.
-func newSATenant(t *testing.T, opts ...cache.ServiceAccountReviewOption) (http.Handler, *saClock, *saSpoke, string) {
+func newSATenant(t *testing.T, opts ...cache.ReviewCacheOption) (http.Handler, *saClock, *saSpoke, string) {
 	t.Helper()
 	spoke := newSASpoke(t)
 	token := saJWT(t, saTenant, saTenantToken, time.Time{})
@@ -797,7 +797,7 @@ func TestTenancyServiceAccount_ClusterInTheKey(t *testing.T) {
 // TestTenancyServiceAccount_RefusedTokensDoNotCrowdOut: a flood of refused
 // tokens fills only their own share of the cache.
 func TestTenancyServiceAccount_RefusedTokensDoNotCrowdOut(t *testing.T) {
-	hub, _, spoke, token := newSATenant(t, cache.WithMaxServiceAccountReviewEntries(2))
+	hub, _, spoke, token := newSATenant(t, cache.WithMaxReviewEntries(2))
 
 	for i := range 5 {
 		saGet(t, hub, saQueryWSA, saJWT(t, saTenant, fmt.Sprintf("forged-%d", i), time.Time{}))

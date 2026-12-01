@@ -18,9 +18,6 @@ import (
 // holds are unaffected.
 const MaxConcurrentTokenReviews = 32
 
-// defaultMaxServiceAccountReviewEntries bounds each shelf of the cache.
-const defaultMaxServiceAccountReviewEntries = 10000
-
 // Shelves of the TokenReview memo. Accepted and refused tokens are bounded
 // apart, so a flood of made-up tokens cannot push out the real ones.
 const (
@@ -39,10 +36,9 @@ const (
 // as well as a hash of the token: a token one cluster accepted says nothing
 // about another, where a namesake ServiceAccount may hold other grants.
 type ServiceAccountReviewCache struct {
-	reviewer   core.ServiceAccountReviewer
-	ttl        time.Duration
-	now        func() time.Time
-	maxEntries int
+	reviewer core.ServiceAccountReviewer
+	ttl      time.Duration
+	now      func() time.Time
 
 	tokens *reviewMemo[tokenVerdict]
 	access *reviewMemo[bool]
@@ -58,42 +54,21 @@ type tokenVerdict struct {
 
 var _ core.ServiceAccountReviewer = (*ServiceAccountReviewCache)(nil)
 
-type ServiceAccountReviewOption func(*ServiceAccountReviewCache)
-
-// WithServiceAccountReviewClock injects a time source for deterministic tests.
-func WithServiceAccountReviewClock(now func() time.Time) ServiceAccountReviewOption {
-	return func(c *ServiceAccountReviewCache) { c.now = now }
-}
-
-// WithMaxServiceAccountReviewEntries bounds each shelf: accepted tokens,
-// refused tokens, and access answers.
-func WithMaxServiceAccountReviewEntries(n int) ServiceAccountReviewOption {
-	return func(c *ServiceAccountReviewCache) {
-		if n > 0 {
-			c.maxEntries = n
-		}
+func NewServiceAccountReviewCache(reviewer core.ServiceAccountReviewer, ttl time.Duration, opts ...ReviewCacheOption) *ServiceAccountReviewCache {
+	o := newReviewCacheOptions(opts)
+	return &ServiceAccountReviewCache{
+		reviewer: reviewer,
+		ttl:      ttl,
+		now:      o.now,
+		tokens: newShelvedReviewMemo(o.now, []int{o.maxEntries, o.maxEntries}, func(v tokenVerdict) int {
+			if v.ok {
+				return tokenAccepted
+			}
+			return tokenRefused
+		}),
+		access:   newReviewMemo[bool](o.now, o.maxEntries),
+		inFlight: make(map[string]int),
 	}
-}
-
-func NewServiceAccountReviewCache(reviewer core.ServiceAccountReviewer, ttl time.Duration, opts ...ServiceAccountReviewOption) *ServiceAccountReviewCache {
-	c := &ServiceAccountReviewCache{
-		reviewer:   reviewer,
-		ttl:        ttl,
-		now:        time.Now,
-		maxEntries: defaultMaxServiceAccountReviewEntries,
-		inFlight:   make(map[string]int),
-	}
-	for _, o := range opts {
-		o(c)
-	}
-	c.tokens = newShelvedReviewMemo(c.now, []int{c.maxEntries, c.maxEntries}, func(v tokenVerdict) int {
-		if v.ok {
-			return tokenAccepted
-		}
-		return tokenRefused
-	})
-	c.access = newReviewMemo[bool](c.now, c.maxEntries)
-	return c
 }
 
 func (c *ServiceAccountReviewCache) ReviewToken(ctx context.Context, cluster string, token core.ServiceAccountToken) (core.ServiceAccount, bool, error) {

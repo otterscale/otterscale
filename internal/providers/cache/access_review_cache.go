@@ -16,54 +16,29 @@ import (
 // RoleBinding keeps working through the hub.
 const AccessReviewTTL = 30 * time.Second
 
-// defaultMaxAccessReviewEntries bounds the cache. Keys include the namespace a
-// caller asks about, so a caller cycling through made-up namespaces would
-// otherwise grow it without limit.
-const defaultMaxAccessReviewEntries = 10000
-
 // AccessReviewCache remembers SelfSubjectAccessReview answers, allowed and
 // denied alike, for a TTL, and collapses concurrent identical questions into
 // one. Failures are not remembered: no answer is not a "no" to keep. They are
 // logged here, once per review, so an outage costs a line per review rather
 // than one per query that waited on it.
 type AccessReviewCache struct {
-	reviewer   core.AccessReviewer
-	ttl        time.Duration
-	now        func() time.Time
-	maxEntries int
+	reviewer core.AccessReviewer
+	ttl      time.Duration
+	now      func() time.Time
 
 	memo *reviewMemo[bool]
 }
 
 var _ core.AccessReviewer = (*AccessReviewCache)(nil)
 
-type AccessReviewOption func(*AccessReviewCache)
-
-// WithAccessReviewClock injects a time source for deterministic tests.
-func WithAccessReviewClock(now func() time.Time) AccessReviewOption {
-	return func(c *AccessReviewCache) { c.now = now }
-}
-
-func WithMaxAccessReviewEntries(n int) AccessReviewOption {
-	return func(c *AccessReviewCache) {
-		if n > 0 {
-			c.maxEntries = n
-		}
+func NewAccessReviewCache(reviewer core.AccessReviewer, ttl time.Duration, opts ...ReviewCacheOption) *AccessReviewCache {
+	o := newReviewCacheOptions(opts)
+	return &AccessReviewCache{
+		reviewer: reviewer,
+		ttl:      ttl,
+		now:      o.now,
+		memo:     newReviewMemo[bool](o.now, o.maxEntries),
 	}
-}
-
-func NewAccessReviewCache(reviewer core.AccessReviewer, ttl time.Duration, opts ...AccessReviewOption) *AccessReviewCache {
-	c := &AccessReviewCache{
-		reviewer:   reviewer,
-		ttl:        ttl,
-		now:        time.Now,
-		maxEntries: defaultMaxAccessReviewEntries,
-	}
-	for _, o := range opts {
-		o(c)
-	}
-	c.memo = newReviewMemo[bool](c.now, c.maxEntries)
-	return c
 }
 
 func (c *AccessReviewCache) Allowed(ctx context.Context, cluster string, attrs core.AccessAttributes) (bool, error) { //nolint:gocritic // hugeParam: signature fixed by core.AccessReviewer

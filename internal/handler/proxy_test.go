@@ -474,7 +474,7 @@ func TestProxyHandler_ClusterGrantNotHeldBackByCache(t *testing.T) {
 	up, srv := newUpstream(t)
 	inner := tenantOf("ws-a")
 	now := time.Date(2026, time.October, 14, 12, 0, 0, 0, time.UTC)
-	cached := cache.NewAccessReviewCache(inner, cache.AccessReviewTTL, cache.WithAccessReviewClock(func() time.Time { return now }))
+	cached := cache.NewAccessReviewCache(inner, cache.AccessReviewTTL, cache.WithReviewClock(func() time.Time { return now }))
 	mux := newProxyMux(NewProxyHandler(&mockTunnelForProxy{address: srv.URL}, cached, nil))
 	get := func(target string) int {
 		rec := httptest.NewRecorder()
