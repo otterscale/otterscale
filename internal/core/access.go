@@ -36,9 +36,11 @@ var ClusterMetricsAccess = AccessAttributes{
 }
 
 // NamespaceMetricsAccess is "may read this namespace's metrics": get pods in
-// it, which every Workspace role (admin, edit, view) includes. OpenShift asks
-// for pods.metrics.k8s.io instead, which needs metrics-server; we do not ship
-// it.
+// it, which every Workspace role (admin, edit, view) includes; the
+// otterscale-agent chart's otterscale:metrics-workspace-view ClusterRole,
+// bound with a RoleBinding in the namespace, grants it to a ServiceAccount.
+// OpenShift asks for pods.metrics.k8s.io instead, which needs metrics-server;
+// we do not ship it.
 func NamespaceMetricsAccess(namespace string) AccessAttributes {
 	return AccessAttributes{Namespace: namespace, Verb: "get", Resource: "pods"}
 }

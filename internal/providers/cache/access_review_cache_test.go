@@ -39,9 +39,9 @@ func userContext(t *testing.T, subject string, groups ...string) context.Context
 	return core.WithUserInfo(t.Context(), core.UserInfo{Subject: subject, Groups: groups})
 }
 
-func newTestAccessCache(r core.AccessReviewer, now *time.Time, opts ...AccessReviewOption) *AccessReviewCache {
-	return NewAccessReviewCache(r, AccessReviewTTL, append([]AccessReviewOption{
-		WithAccessReviewClock(func() time.Time { return *now }),
+func newTestAccessCache(r core.AccessReviewer, now *time.Time, opts ...ReviewCacheOption) *AccessReviewCache {
+	return NewAccessReviewCache(r, AccessReviewTTL, append([]ReviewCacheOption{
+		WithReviewClock(func() time.Time { return *now }),
 	}, opts...)...)
 }
 
@@ -159,7 +159,7 @@ func TestAccessReviewCache_NoSecondReviewAfterAFlightLands(t *testing.T) {
 	start := time.Date(2026, time.October, 8, 12, 0, 0, 0, time.UTC)
 	inner := &countingReviewer{allowed: true}
 	clock := &steppingClock{now: start}
-	c := NewAccessReviewCache(inner, AccessReviewTTL, WithAccessReviewClock(clock.Now))
+	c := NewAccessReviewCache(inner, AccessReviewTTL, WithReviewClock(clock.Now))
 	ctx := userContext(t, "alice")
 
 	// An answer that has lapsed: the next lookups find an entry but miss.
@@ -316,7 +316,7 @@ func TestAccessReviewCache_CallerCancelDoesNotFailOthers(t *testing.T) {
 func TestAccessReviewCache_Bounded(t *testing.T) {
 	now := time.Date(2026, time.October, 8, 12, 0, 0, 0, time.UTC)
 	inner := &countingReviewer{allowed: true}
-	c := newTestAccessCache(inner, &now, WithMaxAccessReviewEntries(2))
+	c := newTestAccessCache(inner, &now, WithMaxReviewEntries(2))
 	ctx := userContext(t, "alice")
 
 	for _, ns := range []string{"a", "b", "c"} {

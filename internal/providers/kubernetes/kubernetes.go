@@ -4,7 +4,9 @@
 //
 // All requests are impersonated: the authenticated user's subject and groups
 // are forwarded to the target cluster's API server via impersonation headers,
-// so RBAC is enforced at the cluster rather than at this proxy.
+// so RBAC is enforced at the cluster rather than at this proxy. The one
+// exception is serviceAccountReviewer's TokenReview and SubjectAccessReview,
+// which go as the agent itself.
 package kubernetes
 
 import (
@@ -79,6 +81,20 @@ func (k *Kubernetes) impersonationConfig(ctx context.Context, cluster string) (*
 		return nil, err
 	}
 
+	cfg, err := k.agentConfig(ctx, cluster)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Impersonate = impersonate
+	return cfg, nil
+}
+
+// agentConfig targets the cluster through its tunnel address as the agent
+// itself: it carries no identity, so the API server answers the agent's own
+// ServiceAccount, which may impersonate anyone. Only impersonationConfig,
+// which adds the caller, and serviceAccountReviewer, whose two reviews are
+// all it sends, may build a client on it.
+func (k *Kubernetes) agentConfig(ctx context.Context, cluster string) (*rest.Config, error) {
 	address, err := k.tunnel.ResolveAddress(ctx, cluster)
 	if err != nil {
 		// No longer registered; drop stale clients and their TCP connections.
@@ -91,14 +107,11 @@ func (k *Kubernetes) impersonationConfig(ctx context.Context, cluster string) (*
 		return nil, err
 	}
 
-	cfg := &rest.Config{
-		Host:        address,
-		Impersonate: impersonate,
-		Transport:   rt,
-		Timeout:     clientTimeout,
-	}
-
-	return cfg, nil
+	return &rest.Config{
+		Host:      address,
+		Transport: rt,
+		Timeout:   clientTimeout,
+	}, nil
 }
 
 // streamConfig serves exec and port-forward. Unlike impersonationConfig it sets

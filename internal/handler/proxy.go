@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -20,6 +21,19 @@ const impersonationHeaderPrefix = "Impersonate-"
 // puts the approved Prometheus path under it.
 const agentProxyPrefix = "/__otterscale/proxy"
 
+// maxForwardedRequestURIBytes caps the request URI the hub forwards to the
+// agent — path, "?" and encoded query — where the hub itself puts what it
+// checked in the URL. It stays well under the agent's 8 KiB header limit,
+// which would otherwise refuse the request with 431, leaving room for the
+// headers.
+const maxForwardedRequestURIBytes = 6144
+
+// forwardedRequestURILen is the length of the request URI forward sends the
+// agent for promPath and rawQuery.
+func forwardedRequestURILen(promPath, rawQuery string) int {
+	return len(agentProxyPrefix+promPath) + len("?") + len(rawQuery)
+}
+
 // ProxyHandler relays Prometheus queries from the dashboard through the chisel
 // tunnel to the agent, which queries the cluster's Prometheus with its own
 // credentials. Who may see what is therefore decided here, per cluster, by
@@ -33,7 +47,13 @@ const agentProxyPrefix = "/__otterscale/proxy"
 //   - Namespace scope, /proxy/{cluster}/prometheus-tenancy/...?namespace=<ns>
 //     (ServeTenancy, proxy_tenancy.go): any PromQL, for callers who may get
 //     pods in <ns> or have cluster metrics access, rewritten to
-//     namespace="<ns>" by prom-label-proxy's enforcer.
+//     namespace="<ns>" by prom-label-proxy's enforcer. It alone opens
+//     /federate, every match[] narrowed to <ns> the same way and
+//     {namespace="<ns>"} when there is none, so that a Workspace's own
+//     Prometheus can federate its namespace. It alone also takes a
+//     Kubernetes ServiceAccount token, which that cluster vouches for
+//     (core.ServiceAccountReviewer): applications a Workspace installs have
+//     no Keycloak identity, only the token Kubernetes gives their Pods.
 //   - Shared scope, /proxy/{cluster}/prometheus-shared/{name} (ServeShared,
 //     proxy_shared.go): the hub's own named queries for cluster-wide numbers
 //     that name no workload — per GPU card, per host, or a total — for the
@@ -45,12 +65,13 @@ const agentProxyPrefix = "/__otterscale/proxy"
 // each cluster, so the namespace and shared scope checks need no change to
 // agents or managed clusters.
 type ProxyHandler struct {
-	tunnel core.TunnelProvider
-	access core.AccessReviewer
+	tunnel          core.TunnelProvider
+	access          core.AccessReviewer
+	serviceAccounts core.ServiceAccountReviewer
 }
 
-func NewProxyHandler(tunnel core.TunnelProvider, access core.AccessReviewer) *ProxyHandler {
-	return &ProxyHandler{tunnel: tunnel, access: access}
+func NewProxyHandler(tunnel core.TunnelProvider, access core.AccessReviewer, serviceAccounts core.ServiceAccountReviewer) *ProxyHandler {
+	return &ProxyHandler{tunnel: tunnel, access: access, serviceAccounts: serviceAccounts}
 }
 
 // ServeHTTP forwards /proxy/{cluster}/prometheus/{path...} through the tunnel
@@ -111,27 +132,49 @@ func (h *ProxyHandler) resolve(w http.ResponseWriter, r *http.Request, cluster s
 // never a "no" either, since the caller may well be allowed. The reviewer
 // logs the failure, once per review rather than once per query.
 func (h *ProxyHandler) authorize(w http.ResponseWriter, r *http.Request, cluster string, attrs ...core.AccessAttributes) bool {
-	if user, ok := core.UserInfoFromContext(r.Context()); !ok || user.Subject == "" {
-		writePrometheusError(w, http.StatusUnauthorized, "unauthorized", "no authenticated user")
+	if !hasSignedInUser(r.Context()) {
+		writeUnauthenticated(w)
 		return false
 	}
+	return decideAccess(r.Context(), w, cluster, h.access.Allowed, attrs...)
+}
+
+// hasSignedInUser reports whether the OIDC middleware left a user in ctx.
+func hasSignedInUser(ctx context.Context) bool {
+	user, ok := core.UserInfoFromContext(ctx)
+	return ok && user.Subject != ""
+}
+
+// decideAccess asks allowed each question in order and lets the request through on
+// the first yes, as authorize describes. It writes the refusal itself.
+func decideAccess(ctx context.Context, w http.ResponseWriter, cluster string, allowed func(context.Context, string, core.AccessAttributes) (bool, error), attrs ...core.AccessAttributes) bool {
 	for _, a := range attrs {
-		allowed, err := h.access.Allowed(r.Context(), cluster, a)
+		ok, err := allowed(ctx, cluster, a)
 		if err != nil {
-			var notFound *core.ErrClusterNotFound
-			if errors.As(err, &notFound) {
-				writePrometheusError(w, http.StatusNotFound, "not_found", "cluster not found")
-			} else {
-				writePrometheusError(w, http.StatusServiceUnavailable, "unavailable", "cannot check metrics access on this cluster; retry shortly")
-			}
+			writeReviewError(w, err, "cannot check metrics access on this cluster; retry shortly")
 			return false
 		}
-		if allowed {
+		if ok {
 			return true
 		}
 	}
 	writePrometheusError(w, http.StatusForbidden, "forbidden", "not allowed to read these metrics")
 	return false
+}
+
+func writeUnauthenticated(w http.ResponseWriter) {
+	writePrometheusError(w, http.StatusUnauthorized, "unauthorized", "no authenticated user")
+}
+
+// writeReviewError answers a review that got no answer: 404 for a cluster
+// that is not registered, 503 with message for anything else.
+func writeReviewError(w http.ResponseWriter, err error, message string) {
+	var notFound *core.ErrClusterNotFound
+	if errors.As(err, &notFound) {
+		writePrometheusError(w, http.StatusNotFound, "not_found", "cluster not found")
+	} else {
+		writePrometheusError(w, http.StatusServiceUnavailable, "unavailable", message)
+	}
 }
 
 // forward relays to the agent with the path and query given, which are the

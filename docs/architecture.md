@@ -53,7 +53,7 @@ sequenceDiagram
 ## What the design buys
 
 - **No inbound firewall rules.** Agents dial the hub, never the other way round, so a cluster behind NAT or a corporate firewall needs no ingress.
-- **The caller's identity survives the hop.** Every request reaches `kube-apiserver` under the OIDC subject that made it, so authorisation stays with the cluster's own RBAC rather than a shared service account.
+- **The caller's identity survives the hop.** Every request reaches `kube-apiserver` under the OIDC subject that made it, so authorisation stays with the cluster's own RBAC rather than a shared service account. The one exception is a ServiceAccount token at the metrics namespace scope: the agent sends that cluster a TokenReview and a SubjectAccessReview about it as itself, since it may not impersonate a ServiceAccount (see [api.md](api.md#additional-endpoints)).
 - **Credentials are short-lived and per-cluster.** The hub signs a 24-hour certificate per agent from a CA it generates at startup; each tunnel gets its own credential.
 - **No cluster credential leaves the cluster.** The agent holds the kubeconfig or service account; the hub only ever holds a tunnel to it.
 - **FIPS 140-3.** The binary is built with `GOFIPS140=certified` and ships with `GODEBUG=fips140=on`.
@@ -62,7 +62,7 @@ sequenceDiagram
 
 The server terminates the public API on `:8299` and the chisel tunnel listener on `:8300`.
 
-Requests are authenticated by OIDC (Keycloak) before anything else runs; only agent registration, gRPC health, and reflection are public. Once authenticated, the server resolves the target cluster to the loopback address that cluster's tunnel session is bound to, and forwards.
+Requests are authenticated by OIDC (Keycloak) before anything else runs; only agent registration, gRPC health, and reflection are public. The metrics namespace scope alone also takes a Kubernetes ServiceAccount token, which skips OIDC and is checked by the cluster it names instead (see [api.md](api.md#additional-endpoints)). Once authenticated, the server resolves the target cluster to the loopback address that cluster's tunnel session is bound to, and forwards.
 
 Tunnel state — registrations, allocated loopbacks, live sessions — is kept in memory, which constrains how the server is deployed. See [operations.md](operations.md#operating-the-server).
 

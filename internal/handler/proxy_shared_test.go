@@ -17,7 +17,7 @@ import (
 
 func serveShared(t *testing.T, access core.AccessReviewer, backend string, req *http.Request) *httptest.ResponseRecorder {
 	t.Helper()
-	h := NewProxyHandler(&mockTunnelForProxy{address: backend}, access)
+	h := NewProxyHandler(&mockTunnelForProxy{address: backend}, access, nil)
 	rec := httptest.NewRecorder()
 	newProxyMux(h).ServeHTTP(rec, req)
 	return rec
@@ -164,12 +164,12 @@ func sharedURILen(t *testing.T, name string, params url.Values) int {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return len(agentProxyPrefix+q.endpoint()) + len("?") + len(forwarded.Encode())
+	return forwardedRequestURILen(q.endpoint(), forwarded.Encode())
 }
 
 // TestShared_ForwardedURILimit: the PromQL travels in the URL, and the agent,
 // like the hub, refuses request headers over 8 KiB with 431. The hub refuses
-// a request whose forwarded URI would be over maxSharedRequestURIBytes with
+// a request whose forwarded URI would be over maxForwardedRequestURIBytes with
 // its own 400 instead, and the largest it accepts still gets through.
 func TestShared_ForwardedURILimit(t *testing.T) {
 	var reached []int
@@ -204,16 +204,16 @@ func TestShared_ForwardedURILimit(t *testing.T) {
 	params := url.Values{"namespace": {"ws-a"}, "time": {"1700000000"}}
 	for i := 0; ; i++ {
 		params.Add("uuid", fmt.Sprintf("GPU-%08d-0000-0000-0000-000000000000", i)) // as long as a real one
-		if sharedURILen(t, "gpu-util", params) > maxSharedRequestURIBytes {
+		if sharedURILen(t, "gpu-util", params) > maxForwardedRequestURIBytes {
 			uuids := params["uuid"]
 			params["uuid"] = uuids[:len(uuids)-1]
 			break
 		}
 	}
 	uuids := params["uuid"]
-	uuids[len(uuids)-1] += strings.Repeat("a", maxSharedRequestURIBytes-sharedURILen(t, "gpu-util", params))
-	if n := sharedURILen(t, "gpu-util", params); n != maxSharedRequestURIBytes {
-		t.Fatalf("built a %d-byte URI, want %d", n, maxSharedRequestURIBytes)
+	uuids[len(uuids)-1] += strings.Repeat("a", maxForwardedRequestURIBytes-sharedURILen(t, "gpu-util", params))
+	if n := sharedURILen(t, "gpu-util", params); n != maxForwardedRequestURIBytes {
+		t.Fatalf("built a %d-byte URI, want %d", n, maxForwardedRequestURIBytes)
 	}
 
 	t.Run("at the limit", func(t *testing.T) {
@@ -223,8 +223,8 @@ func TestShared_ForwardedURILimit(t *testing.T) {
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		if len(reached) != 1 || reached[0] != maxSharedRequestURIBytes {
-			t.Errorf("agent got request URIs of %v bytes, want one of %d", reached, maxSharedRequestURIBytes)
+		if len(reached) != 1 || reached[0] != maxForwardedRequestURIBytes {
+			t.Errorf("agent got request URIs of %v bytes, want one of %d", reached, maxForwardedRequestURIBytes)
 		}
 	})
 
@@ -379,7 +379,7 @@ func TestShared_PrometheusErrorsPassThrough(t *testing.T) {
 }
 
 func TestShared_ClusterNotFound(t *testing.T) {
-	h := NewProxyHandler(&mockTunnelForProxy{addressErr: &core.ErrClusterNotFound{Cluster: "missing"}}, tenantOf("ws-a"))
+	h := NewProxyHandler(&mockTunnelForProxy{addressErr: &core.ErrClusterNotFound{Cluster: "missing"}}, tenantOf("ws-a"), nil)
 	req := httptest.NewRequestWithContext(signedIn(t), http.MethodGet,
 		"/proxy/missing/prometheus-shared/kubevirt-handlers?namespace=ws-a", http.NoBody)
 	rec := httptest.NewRecorder()

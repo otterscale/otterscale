@@ -71,6 +71,7 @@ func (s *Server) Run(ctx context.Context, cfg *Config) error {
 			linkv1.LinkServiceRegisterProcedure,
 		}),
 		http.WithPublicPathPrefixes([]string{agentValuesPath}),
+		http.WithServiceAccountRoutes(s.handler.ServiceAccountRoutes()...),
 		http.WithLongRunningPaths(s.handler.LongRunningPaths()),
 		http.WithMount(s.handler.Mount),
 	)
