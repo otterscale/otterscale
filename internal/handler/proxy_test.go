@@ -81,7 +81,7 @@ func assertPrometheusError(t *testing.T, rec *httptest.ResponseRecorder, status 
 }
 
 func TestProxyHandler_ForbiddenPath(t *testing.T) {
-	handler := NewProxyHandler(&mockTunnelForProxy{address: "http://127.0.0.1:8080"}, clusterViewer())
+	handler := NewProxyHandler(&mockTunnelForProxy{address: "http://127.0.0.1:8080"}, clusterViewer(), nil)
 
 	tests := []struct {
 		name string
@@ -93,6 +93,8 @@ func TestProxyHandler_ForbiddenPath(t *testing.T) {
 		{"write", "/api/v1/write"},
 		{"root", "/"},
 		{"random", "/random"},
+		// Namespace scope's alone (ServeTenancy).
+		{"federate", "/federate"},
 
 		// Traversal out of an allowed prefix. It has to be
 		// percent-encoded to reach this handler at all: ServeMux
@@ -123,7 +125,7 @@ func TestProxyHandler_ForbiddenPath(t *testing.T) {
 func TestProxyHandler_ClusterNotFound(t *testing.T) {
 	handler := NewProxyHandler(&mockTunnelForProxy{
 		addressErr: &core.ErrClusterNotFound{Cluster: "missing"},
-	}, clusterViewer())
+	}, clusterViewer(), nil)
 
 	mux := http.NewServeMux()
 	mux.Handle("/proxy/{cluster}/prometheus/{path...}", handler)
@@ -140,7 +142,7 @@ func TestProxyHandler_ClusterNotFound(t *testing.T) {
 func TestProxyHandler_BadClusterAddress(t *testing.T) {
 	for scope, target := range scopeQueries {
 		t.Run(scope, func(t *testing.T) {
-			h := NewProxyHandler(&mockTunnelForProxy{address: "http://[::1"}, clusterViewer())
+			h := NewProxyHandler(&mockTunnelForProxy{address: "http://[::1"}, clusterViewer(), nil)
 			rec := httptest.NewRecorder()
 			newProxyMux(h).ServeHTTP(rec, httptest.NewRequestWithContext(signedIn(t), http.MethodGet, target, http.NoBody))
 			assertPrometheusError(t, rec, http.StatusInternalServerError, "internal")
@@ -165,7 +167,7 @@ func TestProxyHandler_NoAuthenticatedUser(t *testing.T) {
 				access := &fakeAccess{allow: map[core.AccessAttributes]bool{
 					core.ClusterMetricsAccess: true, core.NamespaceMetricsAccess("ws-a"): true,
 				}}
-				h := NewProxyHandler(&mockTunnelForProxy{address: srv.URL}, access)
+				h := NewProxyHandler(&mockTunnelForProxy{address: srv.URL}, access, nil)
 				rec := httptest.NewRecorder()
 				newProxyMux(h).ServeHTTP(rec, httptest.NewRequestWithContext(ctx(t), http.MethodGet, target, http.NoBody))
 
@@ -188,7 +190,7 @@ func TestProxyHandler_ReviewClusterNotFound(t *testing.T) {
 		t.Run(scope, func(t *testing.T) {
 			up, srv := newUpstream(t)
 			access := &fakeAccess{err: &core.ErrClusterNotFound{Cluster: "prod"}}
-			h := NewProxyHandler(&mockTunnelForProxy{address: srv.URL}, access)
+			h := NewProxyHandler(&mockTunnelForProxy{address: srv.URL}, access, nil)
 			rec := httptest.NewRecorder()
 			newProxyMux(h).ServeHTTP(rec, httptest.NewRequestWithContext(signedIn(t), http.MethodGet, target, http.NoBody))
 
@@ -208,7 +210,7 @@ func TestProxyHandler_ClusterSideUnauthenticated(t *testing.T) {
 		t.Run(scope, func(t *testing.T) {
 			up, srv := newUpstream(t)
 			access := &fakeAccess{err: &core.DomainError{Code: core.ErrorCodeUnauthenticated, Message: "Unauthorized"}}
-			h := NewProxyHandler(&mockTunnelForProxy{address: srv.URL}, access)
+			h := NewProxyHandler(&mockTunnelForProxy{address: srv.URL}, access, nil)
 			rec := httptest.NewRecorder()
 			newProxyMux(h).ServeHTTP(rec, httptest.NewRequestWithContext(signedIn(t), http.MethodGet, target, http.NoBody))
 
@@ -231,7 +233,7 @@ func TestProxyHandler_AgentUnreachable(t *testing.T) {
 			access := &fakeAccess{allow: map[core.AccessAttributes]bool{
 				core.ClusterMetricsAccess: true, core.NamespaceMetricsAccess("ws-a"): true,
 			}}
-			h := NewProxyHandler(&mockTunnelForProxy{address: closed.URL}, access)
+			h := NewProxyHandler(&mockTunnelForProxy{address: closed.URL}, access, nil)
 			rec := httptest.NewRecorder()
 			newProxyMux(h).ServeHTTP(rec, httptest.NewRequestWithContext(signedIn(t), http.MethodGet, target, http.NoBody))
 
@@ -258,7 +260,7 @@ func TestProxyHandler_CallerCancelNotLoggedAsUnreachable(t *testing.T) {
 	defer close(release)
 
 	ctx, cancel := context.WithCancel(signedIn(t))
-	h := NewProxyHandler(&mockTunnelForProxy{address: backend.URL}, clusterViewer())
+	h := NewProxyHandler(&mockTunnelForProxy{address: backend.URL}, clusterViewer(), nil)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -274,7 +276,7 @@ func TestProxyHandler_CallerCancelNotLoggedAsUnreachable(t *testing.T) {
 
 	closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	closed.Close()
-	h = NewProxyHandler(&mockTunnelForProxy{address: closed.URL}, clusterViewer())
+	h = NewProxyHandler(&mockTunnelForProxy{address: closed.URL}, clusterViewer(), nil)
 	newProxyMux(h).ServeHTTP(httptest.NewRecorder(),
 		httptest.NewRequestWithContext(signedIn(t), http.MethodGet, scopeQueries["cluster scope"], http.NoBody))
 	if !strings.Contains(logs.String(), "cannot reach the agent") {
@@ -298,7 +300,7 @@ func TestProxyHandler_AllowedPath_ForwardsToBackend(t *testing.T) {
 	}))
 	defer backend.Close()
 
-	handler := NewProxyHandler(&mockTunnelForProxy{address: backend.URL}, clusterViewer())
+	handler := NewProxyHandler(&mockTunnelForProxy{address: backend.URL}, clusterViewer(), nil)
 
 	mux := http.NewServeMux()
 	mux.Handle("/proxy/{cluster}/prometheus/{path...}", handler)
@@ -336,7 +338,7 @@ func TestProxyHandler_StripsCallerIdentityHeaders(t *testing.T) {
 	}))
 	defer backend.Close()
 
-	handler := NewProxyHandler(&mockTunnelForProxy{address: backend.URL}, clusterViewer())
+	handler := NewProxyHandler(&mockTunnelForProxy{address: backend.URL}, clusterViewer(), nil)
 
 	mux := http.NewServeMux()
 	mux.Handle("/proxy/{cluster}/prometheus/{path...}", handler)
@@ -372,7 +374,7 @@ func TestProxyHandler_ForwardsNormalizedPath(t *testing.T) {
 	}))
 	defer backend.Close()
 
-	handler := NewProxyHandler(&mockTunnelForProxy{address: backend.URL}, clusterViewer())
+	handler := NewProxyHandler(&mockTunnelForProxy{address: backend.URL}, clusterViewer(), nil)
 
 	mux := http.NewServeMux()
 	mux.Handle("/proxy/{cluster}/prometheus/{path...}", handler)
@@ -396,7 +398,7 @@ func TestProxyHandler_ForwardsNormalizedPath(t *testing.T) {
 
 func serveCluster(t *testing.T, access core.AccessReviewer, backend, rawPathAndQuery string) *httptest.ResponseRecorder {
 	t.Helper()
-	h := NewProxyHandler(&mockTunnelForProxy{address: backend}, access)
+	h := NewProxyHandler(&mockTunnelForProxy{address: backend}, access, nil)
 	mux := http.NewServeMux()
 	mux.Handle("/proxy/{cluster}/prometheus/{path...}", h)
 	req := httptest.NewRequestWithContext(signedIn(t), http.MethodGet, "/proxy/prod/prometheus"+rawPathAndQuery, http.NoBody)
@@ -472,8 +474,8 @@ func TestProxyHandler_ClusterGrantNotHeldBackByCache(t *testing.T) {
 	up, srv := newUpstream(t)
 	inner := tenantOf("ws-a")
 	now := time.Date(2026, time.October, 14, 12, 0, 0, 0, time.UTC)
-	cached := cache.NewAccessReviewCache(inner, cache.AccessReviewTTL, cache.WithAccessReviewClock(func() time.Time { return now }))
-	mux := newProxyMux(NewProxyHandler(&mockTunnelForProxy{address: srv.URL}, cached))
+	cached := cache.NewAccessReviewCache(inner, cache.AccessReviewTTL, cache.WithReviewClock(func() time.Time { return now }))
+	mux := newProxyMux(NewProxyHandler(&mockTunnelForProxy{address: srv.URL}, cached, nil))
 	get := func(target string) int {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequestWithContext(signedIn(t), http.MethodGet, target, http.NoBody))

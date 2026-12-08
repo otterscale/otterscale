@@ -29,6 +29,13 @@ func ProvideAccessReviewer(k *kubernetes.Kubernetes) core.AccessReviewer {
 	return cache.NewAccessReviewCache(kubernetes.NewAccessReviewer(k), cache.AccessReviewTTL)
 }
 
+// ProvideServiceAccountReviewer puts the same TTL in front of the TokenReview
+// and SubjectAccessReview a ServiceAccount token costs at namespace scope, so
+// an application polling its metrics costs one of each per half minute.
+func ProvideServiceAccountReviewer(k *kubernetes.Kubernetes) core.ServiceAccountReviewer {
+	return cache.NewServiceAccountReviewCache(kubernetes.NewServiceAccountReviewer(k), cache.AccessReviewTTL)
+}
+
 var ProviderSet = wire.NewSet(
 	chisel.NewService,
 	wire.Bind(new(core.TunnelProvider), new(*chisel.Service)),
@@ -47,6 +54,7 @@ var ProviderSet = wire.NewSet(
 	harbor.ProvideHarborClient,
 	wire.Bind(new(core.HarborClient), new(*harbor.Client)),
 	ProvideAccessReviewer,
+	ProvideServiceAccountReviewer,
 	ProvideDiscoveryCache,
 	wire.Bind(new(core.SchemaResolver), new(*cache.DiscoveryCache)),
 	wire.Bind(new(core.CacheEvictor), new(*cache.DiscoveryCache)),
