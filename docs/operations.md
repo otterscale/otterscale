@@ -67,7 +67,7 @@ Access can be granted to a Keycloak group instead of to each of its members, thr
 
 ### Chart versions it needs
 
-- **Cluster-admin groups** (`extra_groups`, `clusterAdmin.groups`) need the agent chart, `otterscale-agent`, 1.2.7 or later on the joining cluster. Earlier versions ignore `clusterAdmin.groups` without an error, so the groups get no binding. The agent values pin the chart to a range (`1.2.x`), and Flux installs the newest release in that range the chart repository has; check that a mirrored repository has 1.2.5 or later.
+- **Cluster-admin groups** (`extra_groups`, `clusterAdmin.groups`) need the agent chart, `otterscale-agent`, 1.2.7 or later on the joining cluster. Earlier versions ignore `clusterAdmin.groups` without an error, so the groups get no binding. The agent values pin the chart to a range (`1.2.x`), and Flux installs the newest release in that range the chart repository has; check that a mirrored repository has 1.2.7 or later.
 - **The Keycloak settings below**, the roles claim taking only the dashboard client's roles and Harbor reading `harbor_roles`, need the OtterScale chart 1.1.4 or later. With an earlier one, Workspaces and bindings still work for client roles, but a role of the same name under another client counts too, and Harbor matches a Workspace's group list against Keycloak group names instead of client roles.
 
 ### Setting up a client role
