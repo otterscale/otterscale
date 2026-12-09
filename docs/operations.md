@@ -54,7 +54,8 @@ What this does and does not give you:
 - A token authorises **one cluster**. An agent holding `prod`'s token cannot register as `staging`, so a compromised agent cannot take over another cluster's traffic.
 - A rejected token changes nothing. The check runs before any state is touched, so a bad registration cannot displace the agent currently serving that cluster.
 - Join tokens **do not expire** and cannot be revoked one by one. Rotating the root secret invalidates every token at once, after which each agent needs its new token. It also changes the Harbor robot secret each cluster is issued.
-- The URL **does** expire, an hour after it was issued, and the unguessable id in its path is the only thing authorising the fetch. Treat the URL as the credential it is. Re-issuing costs nothing: the values are derived, so the same cluster always gets the same file.
+- The URL **does** expire, an hour after it was issued, and the unguessable id in its path is the only thing authorising the fetch. Treat the URL as the credential it is. Re-issuing costs nothing: the values are derived, so the same request always gets the same file.
+- A re-issue has to pass the same `extra_users` and `extra_groups` again. The server keeps no record of a cluster's administrators: each file lists the caller and what its own request names. A request without `extra_groups` renders no `clusterAdmin.groups`, so re-applying that file takes cluster-admin away from the groups, and a user left out of `extra_users` loses it the same way. A client that sends no `extra_groups` cannot keep a cluster's groups.
 - The id carries no information. The cluster name, the cluster-admin identities and the cluster's addresses stay on the server, out of shell history, terminal scrollback and any proxy log the URL passes through.
 - Outstanding URLs are held in the server's memory, so a restart invalidates them. Issue a new one; nothing else is affected, and the procedure returns the file inline as well, so a dashboard never depends on the URL surviving.
 - Fetching the URL is free of side effects. It performs no writes and does not contact Harbor, so Helm retrying, Flux reconciling or an operator re-running the install cannot disturb a cluster that is already running.
@@ -104,7 +105,7 @@ These rules, and the absence of group names from the token, rely on how Keycloak
 Renaming a client role, or deleting it, replaces or withdraws the grant: everything that names the old role silently matches nobody. Update each place that names it:
 
 - the group list of each Workspace that lists it;
-- the cluster-admin groups of each cluster joined with it in `extra_groups`, by re-issuing the agent values and re-applying them, or by editing `clusterAdmin.groups` in the cluster's agent values;
+- the cluster-admin groups of each cluster joined with it in `extra_groups`, by re-issuing the agent values with the new name in `extra_groups`, along with the users and other groups the cluster already has, and re-applying them, or by editing `clusterAdmin.groups` in the cluster's agent values;
 - every binding written by hand for `oidc:<old name>`;
 - if it is the Harbor administrator role (`harbor_admin` by default), the OtterScale chart's `harborOIDC.adminGroup`, followed by an upgrade of the chart. Harbor recognises its administrators by that name, so until then nobody signing in through Keycloak is a Harbor administrator.
 
@@ -155,8 +156,10 @@ prometheus-stack 1.2.0 puts kube-rbac-proxy in front of Prometheus and closes po
 
 A cluster joined before this release runs the otterscale-agent chart version the hub pinned at the time (1.1.x), which does not grant the agent access to the proxy or set its environment. The hub now pins 1.2.x for newly joined clusters only. To move an existing cluster, either:
 
-- re-issue its agent values (the dashboard's import flow, or `LinkService.IssueAgentValues`) and re-apply them; or
+- re-issue its agent values (the dashboard's import flow, or `LinkService.IssueAgentValues`) with the same `extra_users` and `extra_groups` as before, and re-apply them; or
 - upgrade its `otterscale-agent-flux` release with `agent.version` set to `1.2.x` (the `agent` block in that chart's values, e.g. `agent: {version: "1.2.x"}`; the agent's own settings stay under `agent.values`).
+
+The re-issued file lists only the cluster administrators its own request names. Re-applying one issued without `extra_groups` takes cluster-admin away from the cluster's groups, so a client that sends no `extra_groups` cannot be used for a cluster that has them.
 
 Upgrade prometheus-stack on that cluster in the same window, and use an agent image from an otterscale release that carries this change.
 
