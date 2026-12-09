@@ -75,7 +75,7 @@ type AgentValuesRequest struct {
 	Subject    string
 	ExtraUsers []string
 	// ExtraGroups are client role names as Keycloak spells them, without the
-	// prefix the OIDC middleware gives them.
+	// prefix the OIDC middleware gives them: a name with it is rejected.
 	ExtraGroups []string
 	ClusterInfo *AgentClusterInfo
 }
@@ -402,7 +402,9 @@ func (uc *AgentValuesUseCase) validate(req *AgentValuesRequest) error {
 // what a Workspace's group list would not take (see maxGroupNameLength).
 // Surrounding whitespace is rejected rather than trimmed: the prefixed name
 // would match nobody, and trimming it here would hide a typo in what the
-// caller asked for.
+// caller asked for. A name that already starts with OIDCGroupPrefix is
+// rejected for the same reason: clusterAdminGroups would prefix it a second
+// time, and a client role should not be named that way.
 func validateGroupName(name string) error {
 	switch {
 	case strings.TrimSpace(name) == "":
@@ -411,6 +413,12 @@ func validateGroupName(name string) error {
 		return &ErrInvalidInput{
 			Field:   fieldExtraGroups,
 			Message: fmt.Sprintf("must not start or end with whitespace, got %q", name),
+		}
+	case strings.HasPrefix(name, OIDCGroupPrefix):
+		return &ErrInvalidInput{
+			Field: fieldExtraGroups,
+			Message: fmt.Sprintf("must not start with %q, got %q: give the name without the prefix, which the server adds",
+				OIDCGroupPrefix, name),
 		}
 	case utf8.RuneCountInString(name) > maxGroupNameLength:
 		return &ErrInvalidInput{

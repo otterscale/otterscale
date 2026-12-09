@@ -404,6 +404,37 @@ func TestAgentValuesUseCase_RejectsBadGroupNames(t *testing.T) {
 	}
 }
 
+// A name given with the prefix the server adds would be prefixed a second time
+// and match nobody, without an error anywhere. It is refused, with a message
+// that says how to write it.
+func TestAgentValuesUseCase_RejectsGroupNameWithThePrefix(t *testing.T) {
+	for _, name := range []string{"oidc:ops", "oidc:"} {
+		t.Run(name, func(t *testing.T) {
+			f := newAgentValuesFixture(t, fullAgentValuesConfig())
+			req := validAgentValuesRequest()
+			req.ExtraGroups = []string{"ops-team", name}
+
+			_, err := f.useCase.Issue(t.Context(), req)
+
+			var invalid *ErrInvalidInput
+			if !errors.As(err, &invalid) {
+				t.Fatalf("error = %v, want an *ErrInvalidInput", err)
+			}
+			if invalid.Field != fieldExtraGroups {
+				t.Errorf("field = %q, want %q", invalid.Field, fieldExtraGroups)
+			}
+			for _, want := range []string{`"oidc:"`, fmt.Sprintf("%q", name), "without the prefix"} {
+				if !strings.Contains(invalid.Message, want) {
+					t.Errorf("message = %q, want it to contain %s", invalid.Message, want)
+				}
+			}
+			if f.harbor.calls != 0 || f.renderer.calls != 0 {
+				t.Error("a prefixed group name must be rejected before the Harbor call and the render")
+			}
+		})
+	}
+}
+
 // Group names share the Workspace CRD's limit of 255 characters, so a name
 // the cluster-admin binding accepts is one a Workspace's group list accepts
 // too. Characters, not bytes, as the CRD's maxLength counts them.
@@ -557,12 +588,12 @@ func TestAgentValuesUseCase_ClusterAdminGroups(t *testing.T) {
 			want:        []string{"oidc:ops-team"},
 		},
 		{
-			// A client role may itself be named like a prefixed or a built-in
-			// group. It is still a client role: prefixed once more, it cannot
-			// reach the group it is named after.
-			name:        "a name that already has a prefix gets one more",
-			extraGroups: []string{"oidc:ops", "system:masters"},
-			want:        []string{"oidc:oidc:ops", "oidc:system:masters"},
+			// A client role may be named like a built-in group. It is still a
+			// client role: under the prefix, it cannot reach the group it is
+			// named after.
+			name:        "a name with another prefix gets the oidc prefix too",
+			extraGroups: []string{"system:masters"},
+			want:        []string{"oidc:system:masters"},
 		},
 		{
 			name:        "a space inside a name is kept",
