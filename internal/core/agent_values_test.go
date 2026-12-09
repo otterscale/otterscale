@@ -3,6 +3,8 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -373,6 +375,78 @@ func TestAgentValuesUseCase_ValidatesBeforeSideEffects(t *testing.T) {
 	}
 }
 
+// Group names have checks of their own, run in the same place and order as
+// the ones above. Unlike a blank user, which is dropped, a bad group name is
+// rejected: "oidc:" alone or "oidc: ops-team" binds nothing anyone carries, and
+// trimming it here would hide a typo in what was asked for.
+func TestAgentValuesUseCase_RejectsBadGroupNames(t *testing.T) {
+	for _, name := range []string{"", " ", " ops-team", "ops-team\t"} {
+		t.Run(fmt.Sprintf("%q", name), func(t *testing.T) {
+			f := newAgentValuesFixture(t, fullAgentValuesConfig())
+			req := validAgentValuesRequest()
+			req.ExtraGroups = []string{"ops-team", name}
+
+			_, err := f.useCase.Issue(t.Context(), req)
+
+			var invalid *ErrInvalidInput
+			if !errors.As(err, &invalid) {
+				t.Fatalf("error = %v, want an *ErrInvalidInput", err)
+			}
+			if invalid.Field != fieldExtraGroups {
+				t.Errorf("field = %q, want %q", invalid.Field, fieldExtraGroups)
+			}
+			if f.harbor.calls != 0 || f.renderer.calls != 0 {
+				t.Error("a bad group name must be rejected before the Harbor call and the render")
+			}
+		})
+	}
+}
+
+// Group names share the Workspace CRD's limit of 255 characters, so a name
+// the cluster-admin binding accepts is one a Workspace's group list accepts
+// too. Characters, not bytes, as the CRD's maxLength counts them.
+func TestAgentValuesUseCase_GroupNameLengthLimit(t *testing.T) {
+	tests := []struct {
+		name    string
+		group   string
+		wantErr bool
+	}{
+		{name: "255 characters", group: strings.Repeat("a", 255)},
+		{name: "255 two-byte characters", group: strings.Repeat("é", 255)},
+		{name: "256 characters", group: strings.Repeat("a", 256), wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newAgentValuesFixture(t, fullAgentValuesConfig())
+			req := validAgentValuesRequest()
+			req.ExtraGroups = []string{tt.group}
+
+			_, err := f.useCase.Issue(t.Context(), req)
+
+			if !tt.wantErr {
+				if err != nil {
+					t.Fatalf("Issue() error = %v, want nil", err)
+				}
+				return
+			}
+			var invalid *ErrInvalidInput
+			if !errors.As(err, &invalid) {
+				t.Fatalf("error = %v, want an *ErrInvalidInput", err)
+			}
+			if invalid.Field != fieldExtraGroups {
+				t.Errorf("field = %q, want %q", invalid.Field, fieldExtraGroups)
+			}
+			if !strings.Contains(invalid.Message, "255") {
+				t.Errorf("message = %q, want it to state the limit of 255", invalid.Message)
+			}
+			if f.harbor.calls != 0 || f.renderer.calls != 0 {
+				t.Error("a name over the limit must be rejected before the Harbor call and the render")
+			}
+		})
+	}
+}
+
 // The one cluster-info field with a genuine default rather than an example.
 func TestAgentValuesUseCase_DefaultsNodePortRange(t *testing.T) {
 	f := newAgentValuesFixture(t, fullAgentValuesConfig())
@@ -453,6 +527,51 @@ func TestAgentValuesUseCase_ClusterAdminUsers(t *testing.T) {
 				if got[i] != tt.want[i] {
 					t.Fatalf("users = %v, want %v", got, tt.want)
 				}
+			}
+		})
+	}
+}
+
+// The request names client roles as Keycloak spells them; the binding has to
+// name the group the OIDC middleware turns them into, or it matches nobody.
+func TestAgentValuesUseCase_ClusterAdminGroups(t *testing.T) {
+	tests := []struct {
+		name        string
+		extraGroups []string
+		want        []string
+	}{
+		{
+			name: "no groups",
+			want: nil,
+		},
+		{
+			name:        "client roles get the oidc prefix",
+			extraGroups: []string{"ops-team", "dev-team"},
+			want:        []string{"oidc:ops-team", "oidc:dev-team"},
+		},
+		{
+			name:        "duplicates are dropped",
+			extraGroups: []string{"ops-team", "ops-team"},
+			want:        []string{"oidc:ops-team"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newAgentValuesFixture(t, fullAgentValuesConfig())
+			req := validAgentValuesRequest()
+			req.ExtraGroups = tt.extraGroups
+
+			if _, err := f.useCase.Issue(t.Context(), req); err != nil {
+				t.Fatalf("Issue() error = %v", err)
+			}
+
+			if got := f.renderer.last.ClusterAdminGroups; !slices.Equal(got, tt.want) {
+				t.Errorf("groups = %q, want %q", got, tt.want)
+			}
+			// Groups are a second kind of subject, not a replacement.
+			if got := f.renderer.last.ClusterAdminUsers; !slices.Equal(got, []string{req.Subject}) {
+				t.Errorf("users = %q, want only the caller", got)
 			}
 		})
 	}

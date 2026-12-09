@@ -62,9 +62,12 @@ type agentSection struct {
 	JoinToken       string `yaml:"joinToken"`
 }
 
+// Groups is omitted when empty, so a cluster joined without groups gets the
+// same file as before groups existed.
 type clusterAdmin struct {
 	Enabled bool     `yaml:"enabled"`
 	Users   []string `yaml:"users"`
+	Groups  []string `yaml:"groups,omitempty"`
 }
 
 type clusterInfo struct {

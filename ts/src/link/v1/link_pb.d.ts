@@ -140,6 +140,20 @@ export declare type IssueAgentValuesRequest = Message<"otterscale.link.v1.IssueA
   extraUsers: string[];
 
   /**
+   * Groups bound to cluster-admin on the joining cluster, so that everyone
+   * carrying one manages the whole cluster, every Workspace in it included.
+   * Each is a client role of the dashboard's Keycloak client, named as
+   * Keycloak spells it (e.g., "ops-team"): the server adds the "oidc:" prefix
+   * it gives token roles, so the binding names the group requests are
+   * impersonated as. A name that is empty, starts or ends with whitespace, or
+   * is longer than 255 characters, a Workspace's limit on its group names, is
+   * rejected; whitespace is rejected rather than trimmed.
+   *
+   * @generated from field: repeated string extra_groups = 4;
+   */
+  extraGroups: string[];
+
+  /**
    * Required. Absent is an error rather than a default, because the chart's
    * own defaults for these are example values that would otherwise be
    * published as if they were real.
@@ -356,8 +370,9 @@ export declare const LinkService: GenService<{
    * IssueAgentValues renders the Helm override values that install the agent
    * on a joining cluster, together with a URL serving the same bytes as raw
    * YAML so the file can be piped straight into `helm install -f -`.
-   * Restricted to the admin group: the result embeds a join token, which
-   * claims the cluster it names, and binds the caller to cluster-admin on it.
+   * Restricted to callers holding the dashboard client's "admin" client role:
+   * the result embeds a join token, which claims the cluster it names, and
+   * binds the caller to cluster-admin on it.
    *
    * @generated from rpc otterscale.link.v1.LinkService.IssueAgentValues
    */

@@ -86,7 +86,7 @@ func newUserInfo(subject string, claims oidcGroupClaims, clientID string) (core.
 	groups = append(groups, "system:authenticated")
 	for _, names := range [][]string{claims.Groups, clientRoles} {
 		for _, n := range names {
-			groups = append(groups, "oidc:"+n)
+			groups = append(groups, core.OIDCGroupPrefix+n)
 		}
 	}
 

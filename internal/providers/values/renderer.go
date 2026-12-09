@@ -108,6 +108,7 @@ func buildAgentValues(v *core.AgentValues) agentValues {
 		ClusterAdmin: clusterAdmin{
 			Enabled: true,
 			Users:   v.ClusterAdminUsers,
+			Groups:  v.ClusterAdminGroups,
 		},
 		ClusterInfo: clusterInfo{
 			Enabled:         true,
