@@ -90,7 +90,7 @@ These rules, and the absence of group names from the token, rely on how Keycloak
 
 ### Where the name goes
 
-- **A Workspace's group list** (`spec.groups`) and **`extra_groups` of `IssueAgentValues`**: the name as Keycloak spells it, `ops-team`. The tenant operator and the server add the prefix, and reject a name that is empty, starts or ends with whitespace, or is longer than 255 characters. They also reject a name that already has the prefix, `oidc:ops-team`: it would get the prefix a second time and match nobody. So do not name a client role with a leading `oidc:`.
+- **A Workspace's group list** (the `subject` of each entry of `spec.groups`) and **`extra_groups` of `IssueAgentValues`**: the name as Keycloak spells it, `ops-team`. The tenant operator and the server add the prefix, and reject a name that is empty, starts or ends with whitespace, or is longer than 255 characters. They also reject a name that already has the prefix, `oidc:ops-team`: it would get the prefix a second time and match nobody. So do not name a client role with a leading `oidc:`.
 - **A binding you write yourself**, with `kubectl` or a manifest, and **the agent chart's `clusterAdmin.groups`**: the name Kubernetes sees, `oidc:ops-team`:
 
       kubectl create clusterrolebinding ops-view --clusterrole=view --group=oidc:ops-team
