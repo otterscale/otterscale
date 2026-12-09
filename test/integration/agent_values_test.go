@@ -125,6 +125,8 @@ func TestAgentValuesRPCAndSignedURLServeIdenticalBytes(t *testing.T) {
 
 	req := &linkv1.IssueAgentValuesRequest{}
 	req.SetCluster("prod")
+	req.SetExtraUsers([]string{"alice"})
+	req.SetExtraGroups([]string{"ops-team"})
 	req.SetClusterInfo(info)
 
 	resp, err := client.IssueAgentValues(t.Context(), req)
@@ -146,6 +148,15 @@ func TestAgentValuesRPCAndSignedURLServeIdenticalBytes(t *testing.T) {
 	}
 	if harbor.calls != 1 {
 		t.Errorf("harbor calls after the fetch = %d, want 1: the public route must not write to Harbor", harbor.calls)
+	}
+	// The fetched file is the one `helm install -f` reads, so the admins have
+	// to be in it, not only in the RPC's answer.
+	users, groups := clusterAdminInValues(t, fetched)
+	if want := []string{"oidc:ops-team"}; !slices.Equal(groups, want) {
+		t.Errorf("clusterAdmin.groups in the fetched file = %q, want %q", groups, want)
+	}
+	if want := []string{"2ae606b7-ff7c-4c47-be76-8371963ee3c5", "alice"}; !slices.Equal(users, want) {
+		t.Errorf("clusterAdmin.users in the fetched file = %q, want %q", users, want)
 	}
 
 	// Fetching again must be free of consequence: Helm retries, Flux
@@ -195,6 +206,31 @@ func TestAgentValuesBindClusterAdminGroups(t *testing.T) {
 		t.Fatalf("IssueAgentValues: %v", err)
 	}
 
+	users, groups := clusterAdminInValues(t, resp.GetValues())
+	if want := []string{"oidc:ops-team"}; !slices.Equal(groups, want) {
+		t.Errorf("clusterAdmin.groups = %q, want %q", groups, want)
+	}
+	if want := []string{"2ae606b7-ff7c-4c47-be76-8371963ee3c5", "alice"}; !slices.Equal(users, want) {
+		t.Errorf("clusterAdmin.users = %q, want %q", users, want)
+	}
+
+	// An empty name is the caller's mistake, and reported as one, naming the
+	// request field so the caller knows which list to fix.
+	req.SetExtraGroups([]string{""})
+	_, err = linkService.IssueAgentValues(ctx, req)
+	if connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Fatalf("an empty group: error = %v, want code %v", err, connect.CodeInvalidArgument)
+	}
+	if !strings.Contains(err.Error(), "extra_groups") {
+		t.Errorf("an empty group: error = %q, want it to name extra_groups", err)
+	}
+}
+
+// clusterAdminInValues reads the cluster-admin subjects out of a rendered
+// values file, where the agent chart reads them.
+func clusterAdminInValues(t *testing.T, rendered string) (users, groups []string) {
+	t.Helper()
+
 	var parsed struct {
 		Agent struct {
 			Values struct {
@@ -205,22 +241,11 @@ func TestAgentValuesBindClusterAdminGroups(t *testing.T) {
 			} `yaml:"values"`
 		} `yaml:"agent"`
 	}
-	if err := yaml.Unmarshal([]byte(resp.GetValues()), &parsed); err != nil {
-		t.Fatalf("the values are not valid YAML: %v\n%s", err, resp.GetValues())
+	if err := yaml.Unmarshal([]byte(rendered), &parsed); err != nil {
+		t.Fatalf("the values are not valid YAML: %v\n%s", err, rendered)
 	}
 	admin := parsed.Agent.Values.ClusterAdmin
-	if want := []string{"oidc:ops-team"}; !slices.Equal(admin.Groups, want) {
-		t.Errorf("clusterAdmin.groups = %q, want %q", admin.Groups, want)
-	}
-	if want := []string{"2ae606b7-ff7c-4c47-be76-8371963ee3c5", "alice"}; !slices.Equal(admin.Users, want) {
-		t.Errorf("clusterAdmin.users = %q, want %q", admin.Users, want)
-	}
-
-	// An empty name is the caller's mistake, and reported as one.
-	req.SetExtraGroups([]string{""})
-	if _, err := linkService.IssueAgentValues(ctx, req); connect.CodeOf(err) != connect.CodeInvalidArgument {
-		t.Errorf("an empty group: error = %v, want code %v", err, connect.CodeInvalidArgument)
-	}
+	return admin.Users, admin.Groups
 }
 
 // The generated client offers no other way to set a header.

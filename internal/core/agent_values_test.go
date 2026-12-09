@@ -380,7 +380,9 @@ func TestAgentValuesUseCase_ValidatesBeforeSideEffects(t *testing.T) {
 // rejected: "oidc:" alone or "oidc: ops-team" binds nothing anyone carries, and
 // trimming it here would hide a typo in what was asked for.
 func TestAgentValuesUseCase_RejectsBadGroupNames(t *testing.T) {
-	for _, name := range []string{"", " ", " ops-team", "ops-team\t"} {
+	// The last name ends with a no-break space (U+00A0): whitespace is Unicode's,
+	// not only the ASCII space and tab.
+	for _, name := range []string{"", " ", " ops-team", "ops-team\t", "ops-team "} {
 		t.Run(fmt.Sprintf("%q", name), func(t *testing.T) {
 			f := newAgentValuesFixture(t, fullAgentValuesConfig())
 			req := validAgentValuesRequest()
@@ -553,6 +555,25 @@ func TestAgentValuesUseCase_ClusterAdminGroups(t *testing.T) {
 			name:        "duplicates are dropped",
 			extraGroups: []string{"ops-team", "ops-team"},
 			want:        []string{"oidc:ops-team"},
+		},
+		{
+			// A client role may itself be named like a prefixed or a built-in
+			// group. It is still a client role: prefixed once more, it cannot
+			// reach the group it is named after.
+			name:        "a name that already has a prefix gets one more",
+			extraGroups: []string{"oidc:ops", "system:masters"},
+			want:        []string{"oidc:oidc:ops", "oidc:system:masters"},
+		},
+		{
+			name:        "a space inside a name is kept",
+			extraGroups: []string{"ops team"},
+			want:        []string{"oidc:ops team"},
+		},
+		{
+			// Kubernetes compares group names exactly, so these are two groups.
+			name:        "names that differ only in case are both kept",
+			extraGroups: []string{"Ops", "ops"},
+			want:        []string{"oidc:Ops", "oidc:ops"},
 		},
 	}
 
