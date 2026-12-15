@@ -147,7 +147,8 @@ export declare type IssueAgentValuesRequest = Message<"otterscale.link.v1.IssueA
    * it gives token roles, so the binding names the group requests are
    * impersonated as. A name that is empty, starts or ends with whitespace, or
    * is longer than 255 characters, a Workspace's limit on its group names, is
-   * rejected; whitespace is rejected rather than trimmed.
+   * rejected; whitespace is rejected rather than trimmed. A name that already
+   * starts with "oidc:" is rejected too, as the server would prefix it again.
    *
    * @generated from field: repeated string extra_groups = 4;
    */

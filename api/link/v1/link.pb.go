@@ -525,7 +525,8 @@ type IssueAgentValuesRequest_builder struct {
 	// it gives token roles, so the binding names the group requests are
 	// impersonated as. A name that is empty, starts or ends with whitespace, or
 	// is longer than 255 characters, a Workspace's limit on its group names, is
-	// rejected; whitespace is rejected rather than trimmed.
+	// rejected; whitespace is rejected rather than trimmed. A name that already
+	// starts with "oidc:" is rejected too, as the server would prefix it again.
 	ExtraGroups []string
 	// Required. Absent is an error rather than a default, because the chart's
 	// own defaults for these are example values that would otherwise be
