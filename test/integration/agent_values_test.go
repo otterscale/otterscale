@@ -119,17 +119,7 @@ func TestAgentValuesRPCAndSignedURLServeIdenticalBytes(t *testing.T) {
 	client := linkv1.NewLinkServiceClient(httpSrv.Client(), baseURL,
 		connect.WithInterceptors(bearerTokenInterceptor("test-token")))
 
-	info := &linkv1.AgentClusterInfo{}
-	info.SetExternalAddress("192.0.2.1")
-	info.SetNodePortRange("30000-32767")
-
-	req := &linkv1.IssueAgentValuesRequest{}
-	req.SetCluster("prod")
-	req.SetExtraUsers([]string{"alice"})
-	req.SetExtraGroups([]string{"ops-team"})
-	req.SetClusterInfo(info)
-
-	resp, err := client.IssueAgentValues(t.Context(), req)
+	resp, err := client.IssueAgentValues(t.Context(), opsTeamRequest())
 	if err != nil {
 		t.Fatalf("IssueAgentValues: %v", err)
 	}
@@ -167,6 +157,21 @@ func TestAgentValuesRPCAndSignedURLServeIdenticalBytes(t *testing.T) {
 	if harbor.calls != 1 {
 		t.Errorf("harbor calls after two fetches = %d, want 1", harbor.calls)
 	}
+}
+
+// The request an operator sends to join the cluster "prod" with one extra user
+// and one extra group as cluster admins.
+func opsTeamRequest() *linkv1.IssueAgentValuesRequest {
+	info := &linkv1.AgentClusterInfo{}
+	info.SetExternalAddress("192.0.2.1")
+	info.SetNodePortRange("30000-32767")
+
+	req := &linkv1.IssueAgentValuesRequest{}
+	req.SetCluster("prod")
+	req.SetExtraUsers([]string{"alice"})
+	req.SetExtraGroups([]string{"ops-team"})
+	req.SetClusterInfo(info)
+	return req
 }
 
 // A group travels from the request to the values the agent chart reads: the
