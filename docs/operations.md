@@ -6,7 +6,9 @@ Registration is the one endpoint agents reach before they have any credentials, 
 
 `LinkService.IssueAgentValues` renders everything a joining cluster needs in one call: the token, the URLs it registers against, the cluster-admin binding for the caller, and the Harbor robot its tenant operator authenticates as. It also returns a short URL serving the identical bytes, so the file can be piped straight into Helm.
 
-That procedure is **restricted to the admin group** (`oidc:admin` once the OIDC middleware has prefixed the token's group claims): what they return authorises claiming a cluster, and thereby cluster-admin on it.
+The cluster-admin binding always holds the caller. `extra_users` adds more people by OIDC subject; `extra_groups` adds client roles, so that everyone carrying one can manage the whole cluster, every Workspace in it included. Give `extra_groups` the client role's name as Keycloak spells it (`ops-team`): the server adds the `oidc:` prefix itself. It rejects a name that is empty, starts or ends with whitespace, already starts with `oidc:`, or is longer than 255 characters, before it touches Harbor; whitespace is rejected rather than trimmed. See [Granting access to groups](#granting-access-to-groups) for what a client role is and how to set one up.
+
+That procedure is **restricted to platform administrators**, who carry the dashboard client's `admin` client role (`oidc:admin` once the OIDC middleware has prefixed it): what they return authorises claiming a cluster, and thereby cluster-admin on it.
 
 ### The CA
 
@@ -52,12 +54,66 @@ What this does and does not give you:
 - A token authorises **one cluster**. An agent holding `prod`'s token cannot register as `staging`, so a compromised agent cannot take over another cluster's traffic.
 - A rejected token changes nothing. The check runs before any state is touched, so a bad registration cannot displace the agent currently serving that cluster.
 - Join tokens **do not expire** and cannot be revoked one by one. Rotating the root secret invalidates every token at once, after which each agent needs its new token. It also changes the Harbor robot secret each cluster is issued.
-- The URL **does** expire, an hour after it was issued, and the unguessable id in its path is the only thing authorising the fetch. Treat the URL as the credential it is. Re-issuing costs nothing: the values are derived, so the same cluster always gets the same file.
+- The URL **does** expire, an hour after it was issued, and the unguessable id in its path is the only thing authorising the fetch. Treat the URL as the credential it is. Re-issuing costs nothing: the values are derived, so the same request always gets the same file.
+- A re-issue has to pass the same `extra_users` and `extra_groups` again. The server keeps no record of a cluster's administrators: each file lists the caller and what its own request names. A request without `extra_groups` renders no `clusterAdmin.groups`, so re-applying that file takes cluster-admin away from the groups, and a user left out of `extra_users` loses it the same way. A client that sends no `extra_groups` cannot keep a cluster's groups.
 - The id carries no information. The cluster name, the cluster-admin identities and the cluster's addresses stay on the server, out of shell history, terminal scrollback and any proxy log the URL passes through.
 - Outstanding URLs are held in the server's memory, so a restart invalidates them. Issue a new one; nothing else is affected, and the procedure returns the file inline as well, so a dashboard never depends on the URL surviving.
 - Fetching the URL is free of side effects. It performs no writes and does not contact Harbor, so Helm retrying, Flux reconciling or an operator re-running the install cannot disturb a cluster that is already running.
 - The rendered file carries the join token and the Harbor robot secret inline, which puts them in the Helm release **and** in the `HelmRelease` object — readable by anyone who can `get helmrelease`, a wider group than can read Secrets. To keep them out, create the Secrets yourself and point `agent.existingSecret` and the chart's `valuesFrom` at them.
 - Registration sends the token, so the server URL should be `https://`. The agent warns at startup when it is plain HTTP to a remote host — legitimate only when something else (a service mesh, for instance) provides the transport security.
+
+## Granting access to groups
+
+Access can be granted to a Keycloak group instead of to each of its members, through a **client role** of the dashboard's Keycloak client (the client the server verifies tokens for, `--keycloak-client-id`; the OtterScale chart sets it to `otterscale-dashboard`). A token carries the client roles its user holds, directly or through a group, and the server presents each one to Kubernetes as a group named `oidc:` followed by the role's name. With Keycloak configured as below, the dashboard's token carries no Keycloak group names, so what is granted is the client role, not the group: renaming the group cannot change who holds it, and two subgroups of the same name under different parents stay apart.
+
+### Chart versions it needs
+
+- **Cluster-admin groups** (`extra_groups`, `clusterAdmin.groups`) need the agent chart, `otterscale-agent`, 1.2.7 or later on the joining cluster. Earlier versions ignore `clusterAdmin.groups` without an error, so the groups get no binding. The agent values pin the chart to a range (`1.2.x`), and Flux installs the newest release in that range the chart repository has; check that a mirrored repository has 1.2.7 or later.
+- **The Keycloak settings below**, the roles claim taking only the dashboard client's roles and Harbor reading `harbor_roles`, need the OtterScale chart 1.1.4 or later. With an earlier one, Workspaces and bindings still work for client roles, but a role of the same name under another client counts too, and Harbor matches a Workspace's group list against Keycloak group names instead of client roles.
+
+### Setting up a client role
+
+Once per group, in the Keycloak admin console of the realm OtterScale signs in to:
+
+1. **Clients** → `otterscale-dashboard` → **Roles** → **Create role**. Name it after what it grants, for instance `ops-team`.
+2. **Groups** → the group → **Role mapping** → **Assign role**, filter by clients, and pick the role.
+
+Members of the group, and members of its subgroups, carry the role from their next token on. Nothing else needs to change as people join or leave the group. Renaming the group, or moving it under another parent, keeps the roles assigned to the group itself. A move does change what its members inherit: the roles of the old parent are gone from their next token, and the new parent's take their place.
+
+Three rules apply to the name:
+
+- Only client roles of `otterscale-dashboard` count. A role of the same name under another client is not the same grant.
+- `admin` already means platform administrator: the server lets anyone carrying it issue agent values and join clusters. Do not use it to grant anything else.
+- `harbor_admin` (the OtterScale chart's `harborOIDC.adminGroup`) already means Harbor system administrator: anyone carrying it administers Harbor, every project included. Assigning it to a group makes the group's members Harbor administrators, and naming it in a Workspace's group list or a binding hands that Workspace or binding to every Harbor administrator. Do not use it to grant anything else.
+
+These rules, and the absence of group names from the token, rely on how Keycloak writes roles into the dashboard's token: its client role mapper has to name `otterscale-dashboard` as its client. Left without a client, the mapper writes the user's roles from every client into the same claim, and an `admin` role of any client then counts as platform administrator. The OtterScale chart configures this on install and upgrade. If you manage Keycloak yourself, set it on the dashboard client's roles mapper (its client ID option), and add no group membership mapper to that client. With Harbor, also add the two mappers that write the dashboard client's roles to the `harbor_roles` claim Harbor reads its groups from, one on the dashboard client and one on the Harbor client, and the Harbor administrator role: [Turning it off](https://github.com/otterscale/helm-charts/blob/main/otterscale/README.md#turning-it-off) in the OtterScale chart's README lists each setting.
+
+### Where the name goes
+
+- **A Workspace's group list** (the `subject` of each entry of `spec.groups`) and **`extra_groups` of `IssueAgentValues`**: the name as Keycloak spells it, `ops-team`. The tenant operator and the server add the prefix, and reject a name that is empty, starts or ends with whitespace, or is longer than 255 characters. They also reject a name that already has the prefix, `oidc:ops-team`: it would get the prefix a second time and match nobody. So do not name a client role with a leading `oidc:`.
+- **A binding you write yourself**, with `kubectl` or a manifest, and **the agent chart's `clusterAdmin.groups`**: the name Kubernetes sees, `oidc:ops-team`:
+
+      kubectl create clusterrolebinding ops-view --clusterrole=view --group=oidc:ops-team
+
+### When a change takes effect
+
+- **Someone is removed from the group**, or the role is unassigned from it: the next token they get lacks the role, and the server refuses them from then on. A token already issued keeps working until it expires, though: the server checks the token's signature, not Keycloak, so that is up to the realm's access token lifespan, five minutes unless the realm sets its own. Signing them out does not shorten it.
+- **An individual member is removed** from a Workspace, or a binding is deleted: no token is involved, and Kubernetes applies it on the next request. Only the cluster-wide metrics pages may keep the old answer for up to 30 seconds (see [Who sees which metrics](#who-sees-which-metrics)).
+
+### Renaming or deleting a client role
+
+Renaming a client role, or deleting it, replaces or withdraws the grant: everything that names the old role silently matches nobody. Update each place that names it:
+
+- the group list of each Workspace that lists it;
+- the cluster-admin groups of each cluster joined with it in `extra_groups`, by re-issuing the agent values with the new name in `extra_groups`, along with the users and other groups the cluster already has, and re-applying them, or by editing `clusterAdmin.groups` in the cluster's agent values;
+- every binding written by hand for `oidc:<old name>`;
+- if it is the Harbor administrator role (`harbor_admin` by default), the OtterScale chart's `harborOIDC.adminGroup`, followed by an upgrade of the chart. Harbor recognises its administrators by that name, so until then nobody signing in through Keycloak is a Harbor administrator.
+
+Reorganising Keycloak groups needs none of this; only a change to the role itself does.
+
+### Harbor
+
+Harbor creates an OIDC user's account the first time that user signs in to Harbor directly. Until then, the dashboard's requests to Harbor on their behalf are refused with `401`, and nothing the dashboard does creates the account. This is the same for someone who reaches a Workspace only through a group as for an individual member: before using a Workspace's registry through the dashboard for the first time, sign in to Harbor's own web page once.
 
 ## Operating the server
 
@@ -80,7 +136,7 @@ Metrics are no longer shared by every signed-in user (see [api.md](api.md#additi
 
     kubectl create clusterrolebinding metrics-view-<name> --clusterrole=otterscale:metrics-cluster-view --user=<their OIDC subject>
 
-`--group=oidc:<Keycloak group>` works too: the server prefixes token groups with `oidc:`. Do not bind `system:authenticated`: it includes every ServiceAccount, so any Pod could then query Prometheus directly. To open cluster metrics to all users, bind an `oidc:`-prefixed group that holds them. A grant takes effect on the next request for someone who has used only the Workspace pages, since the server never asked about the cluster for them; for anyone it has already refused at cluster scope, and for a revoked binding, it takes up to 30 seconds, the server's cache of these answers.
+`--group=oidc:<client role>` works too, for a client role of the dashboard's client assigned to a Keycloak group (see [Granting access to groups](#granting-access-to-groups)). A Keycloak group's own name matches nobody as long as Keycloak is set up as that section describes, with no group membership mapper on the dashboard client: the server puts the entries of a token's `groups` claim under the same `oidc:` prefix. Do not bind `system:authenticated`: it includes every ServiceAccount, so any Pod could then query Prometheus directly. To open cluster metrics to all users, bind the `oidc:` name of a client role every user carries. A grant takes effect on the next request for someone who has used only the Workspace pages, since the server never asked about the cluster for them; for anyone it has already refused at cluster scope, and for a revoked binding, it takes up to 30 seconds, the server's cache of these answers.
 
 An application a Workspace installs queries its own namespace through `/prometheus-tenancy` with its ServiceAccount token. To give it access, bind the ClusterRole the otterscale-agent chart ships from 1.2.5 on (`kubectl get clusterrole otterscale:metrics-workspace-view` shows whether a cluster has it) with a RoleBinding in that namespace, not a ClusterRoleBinding, which would open every namespace:
 
@@ -100,8 +156,10 @@ prometheus-stack 1.2.0 puts kube-rbac-proxy in front of Prometheus and closes po
 
 A cluster joined before this release runs the otterscale-agent chart version the hub pinned at the time (1.1.x), which does not grant the agent access to the proxy or set its environment. The hub now pins 1.2.x for newly joined clusters only. To move an existing cluster, either:
 
-- re-issue its agent values (the dashboard's import flow, or `LinkService.IssueAgentValues`) and re-apply them; or
+- re-issue its agent values (the dashboard's import flow, or `LinkService.IssueAgentValues`) with the same `extra_users` and `extra_groups` as before, and re-apply them; or
 - upgrade its `otterscale-agent-flux` release with `agent.version` set to `1.2.x` (the `agent` block in that chart's values, e.g. `agent: {version: "1.2.x"}`; the agent's own settings stay under `agent.values`).
+
+The re-issued file lists only the cluster administrators its own request names. Re-applying one issued without `extra_groups` takes cluster-admin away from the cluster's groups, so a client that sends no `extra_groups` cannot be used for a cluster that has them.
 
 Upgrade prometheus-stack on that cluster in the same window, and use an agent image from an otterscale release that carries this change.
 

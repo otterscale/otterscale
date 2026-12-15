@@ -11,11 +11,18 @@ type UserInfo struct {
 	Groups  []string
 }
 
-// adminGroup is the group membership required to perform privileged
-// operations such as issuing a join token (which authorizes claiming a
-// cluster, and thereby cluster-admin on it). The "oidc:" prefix matches
-// the convention applied by the OIDC middleware to token group claims.
-const adminGroup = "oidc:admin"
+// OIDCGroupPrefix is what the OIDC middleware puts in front of every group
+// and client role a token carries, so that none of them can name a
+// Kubernetes-native group such as "system:masters". Anything that names such a
+// group outside the middleware has to build it from this, or the two would
+// drift apart and the binding would match nobody.
+const OIDCGroupPrefix = "oidc:"
+
+// adminGroup is what the dashboard client's "admin" client role becomes once
+// the OIDC middleware prefixes it. Holding that role is required to perform
+// privileged operations such as issuing a join token (which authorizes
+// claiming a cluster, and thereby cluster-admin on it).
+const adminGroup = OIDCGroupPrefix + "admin"
 
 // IsAdmin reports whether the given group list contains the admin group.
 func IsAdmin(groups []string) bool {
